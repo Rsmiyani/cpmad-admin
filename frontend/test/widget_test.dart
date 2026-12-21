@@ -345,8 +345,22 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Admin Dashboard'), findsOneWidget);
-    expect(find.text('Welcome, BakeBridge Owner'), findsOneWidget);
-    expect(find.text('Order Management'), findsOneWidget);
+    expect(find.text('Pending Confirmations'), findsWidgets);
+    expect(find.text('Orders Over Time'), findsOneWidget);
+    expect(find.text('Top Cake Categories'), findsOneWidget);
+    expect(find.text('Revenue This Month'), findsOneWidget);
+    expect(find.text('Quick Alerts'), findsOneWidget);
+    expect(find.text('Recent Orders'), findsOneWidget);
+    expect(find.text('Baker Directory'), findsNothing);
+
+    // Toggle Daily -> Weekly -> Monthly chart filter
+    await tester.tap(find.byKey(const Key('range_tab_weekly')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('(weekly)'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('range_tab_monthly')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('(monthly)'), findsOneWidget);
 
     // 5. Logout returns to login
     await tester.tap(find.byKey(const Key('topbar_logout_button')));
