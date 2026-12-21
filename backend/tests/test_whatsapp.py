@@ -241,3 +241,196 @@ def test_internal_endpoints_require_api_key(wa_client, monkeypatch):
         json=quote_payload,
         headers={"X-Internal-API-Key": "super-secret-test-key"},
     ).status_code == 200
+
+
+def test_stale_replayed_meta_message_is_ignored_and_acked(wa_client, monkeypatch):
+    import time
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "whatsapp_app_secret", "")
+    monkeypatch.setattr(settings, "whatsapp_access_token", "")
+
+    prod_id, _ = _get_or_create_product(
+        "GK-STALE-01",
+        "Stale Test Cake",
+        [{"weight": "500 GM", "price": 500.0}, {"weight": "1 KG", "price": 900.0}],
+    )
+    phone = "919555000111"
+    now_ts = int(time.time())
+
+    assert _send_wa_event(
+        wa_client, phone, "wamid.st1", {"type": "text", "timestamp": str(now_ts - 5), "text": {"body": "Hi"}}
+    ).status_code == 200
+    assert _send_wa_event(
+        wa_client,
+        phone,
+        "wamid.st2",
+        {"type": "interactive", "timestamp": str(now_ts - 3), "interactive": {"type": "list_reply", "list_reply": {"id": "menu_browse"}}},
+    ).status_code == 200
+    assert _send_wa_event(
+        wa_client,
+        phone,
+        "wamid.st3",
+        {"type": "interactive", "timestamp": str(now_ts - 1), "interactive": {"type": "list_reply", "list_reply": {"id": f"prod_{prod_id}"}}},
+    ).status_code == 200
+
+    db = get_session_factory()()
+    outbound_before = db.query(MessageLog).filter(MessageLog.whatsapp_number == phone, MessageLog.direction == "outbound").count()
+    db.close()
+
+    # Replay a 23.5-hour-old "menu" webhook from yesterday
+    stale_ts = str(now_ts - 84600)
+    resp = _send_wa_event(
+        wa_client, phone, "wamid.st_old", {"type": "text", "timestamp": stale_ts, "text": {"body": "menu"}}
+    )
+    assert resp.status_code == 200
+
+    db = get_session_factory()()
+    conv = db.query(Conversation).filter(Conversation.whatsapp_number == phone).first()
+    assert conv.state == "SELECT_VARIANT"
+    stale_log = db.query(MessageLog).filter(MessageLog.whatsapp_message_id == "wamid.st_old").first()
+    assert stale_log is not None and stale_log.status == "stale_ignored"
+    outbound_after = db.query(MessageLog).filter(MessageLog.whatsapp_number == phone, MessageLog.direction == "outbound").count()
+    assert outbound_after == outbound_before
+    db.close()
+
+
+def test_out_of_order_message_is_ignored(wa_client, monkeypatch):
+    import time
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "whatsapp_app_secret", "")
+    monkeypatch.setattr(settings, "whatsapp_access_token", "")
+
+    phone = "919555000222"
+    now_ts = int(time.time())
+
+    assert _send_wa_event(
+        wa_client, phone, "wamid.oo1", {"type": "text", "timestamp": str(now_ts), "text": {"body": "Hi"}}
+    ).status_code == 200
+    assert _send_wa_event(
+        wa_client,
+        phone,
+        "wamid.oo2",
+        {"type": "interactive", "timestamp": str(now_ts), "interactive": {"type": "list_reply", "list_reply": {"id": "menu_browse"}}},
+    ).status_code == 200
+
+    # Message from 60 seconds ago arrives late (within 5 min freshness window, but older than latest)
+    resp = _send_wa_event(
+        wa_client, phone, "wamid.oo_late", {"type": "text", "timestamp": str(now_ts - 60), "text": {"body": "menu"}}
+    )
+    assert resp.status_code == 200
+
+    db = get_session_factory()()
+    conv = db.query(Conversation).filter(Conversation.whatsapp_number == phone).first()
+    assert conv.state == "BROWSE_PRODUCTS"
+    late_log = db.query(MessageLog).filter(MessageLog.whatsapp_message_id == "wamid.oo_late").first()
+    assert late_log is not None and late_log.status == "out_of_order_ignored"
+    db.close()
+
+
+def test_stale_button_preserves_state_and_reaction_is_silent(wa_client, monkeypatch):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "whatsapp_app_secret", "")
+    monkeypatch.setattr(settings, "whatsapp_access_token", "")
+
+    prod_id, _ = _get_or_create_product(
+        "GK-BTN-01",
+        "Button Guard Cake",
+        [{"weight": "500 GM", "price": 500.0}, {"weight": "1 KG", "price": 900.0}],
+    )
+    phone = "919555000333"
+
+    assert _send_wa_event(wa_client, phone, "wamid.bg1", {"type": "text", "text": {"body": "Hi"}}).status_code == 200
+    assert _send_wa_event(
+        wa_client, phone, "wamid.bg2", {"type": "interactive", "interactive": {"type": "list_reply", "list_reply": {"id": "menu_browse"}}}
+    ).status_code == 200
+    # Malformed product ID must return 200 cleanly without crashing
+    assert _send_wa_event(
+        wa_client, phone, "wamid.bg_bad", {"type": "interactive", "interactive": {"type": "list_reply", "list_reply": {"id": "prod_abc"}}}
+    ).status_code == 200
+    assert _send_wa_event(
+        wa_client, phone, "wamid.bg3", {"type": "interactive", "interactive": {"type": "list_reply", "list_reply": {"id": f"prod_{prod_id}"}}}
+    ).status_code == 200
+
+    # Tap an expired product button while in SELECT_VARIANT -> must NOT reset to MAIN_MENU
+    assert _send_wa_event(
+        wa_client, phone, "wamid.bg_stale", {"type": "interactive", "interactive": {"type": "list_reply", "list_reply": {"id": f"prod_{prod_id}"}}}
+    ).status_code == 200
+
+    db = get_session_factory()()
+    conv = db.query(Conversation).filter(Conversation.whatsapp_number == phone).first()
+    assert conv.state == "SELECT_VARIANT"
+    last_out = db.query(MessageLog).filter(MessageLog.whatsapp_number == phone, MessageLog.direction == "outbound").order_by(MessageLog.id.desc()).first()
+    assert "expired" in last_out.payload_json.lower()
+    count_before_reaction = db.query(MessageLog).filter(MessageLog.whatsapp_number == phone, MessageLog.direction == "outbound").count()
+    db.close()
+
+    # Reaction webhook must be ignored silently
+    assert _send_wa_event(
+        wa_client, phone, "wamid.bg_react", {"type": "reaction", "reaction": {"emoji": "👍"}}
+    ).status_code == 200
+    db = get_session_factory()()
+    assert db.query(MessageLog).filter(MessageLog.whatsapp_number == phone, MessageLog.direction == "outbound").count() == count_before_reaction
+    db.close()
+
+
+def test_batched_messages_sorted_chronologically_and_main_menu_text_no_spam(wa_client, monkeypatch):
+    import time
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "whatsapp_app_secret", "")
+    monkeypatch.setattr(settings, "whatsapp_access_token", "")
+
+    phone = "919555000444"
+    now_ts = int(time.time())
+
+    # Send second event BEFORE first event inside one webhook batch
+    resp = wa_client.post(
+        "/api/v1/whatsapp/webhook",
+        json={
+            "entry": [
+                {
+                    "changes": [
+                        {
+                            "value": {
+                                "contacts": [{"profile": {"name": "Batch Tester"}}],
+                                "messages": [
+                                    {
+                                        "from": phone,
+                                        "id": "wamid.bt2",
+                                        "timestamp": str(now_ts),
+                                        "type": "interactive",
+                                        "interactive": {"type": "list_reply", "list_reply": {"id": "menu_browse"}},
+                                    },
+                                    {
+                                        "from": phone,
+                                        "id": "wamid.bt1",
+                                        "timestamp": str(now_ts - 1),
+                                        "type": "text",
+                                        "text": {"body": "Hi"},
+                                    },
+                                ],
+                            }
+                        }
+                    ]
+                }
+            ]
+        },
+    )
+    assert resp.status_code == 200
+    db = get_session_factory()()
+    conv = db.query(Conversation).filter(Conversation.whatsapp_number == phone).first()
+    assert conv.state == "BROWSE_PRODUCTS"
+    db.close()
+
+    # Unknown text in MAIN_MENU replies with short text instead of another full Welcome list
+    phone2 = "919555000555"
+    assert _send_wa_event(wa_client, phone2, "wamid.mm1", {"type": "text", "text": {"body": "Hi"}}).status_code == 200
+    assert _send_wa_event(wa_client, phone2, "wamid.mm2", {"type": "text", "text": {"body": "random text"}}).status_code == 200
+    db = get_session_factory()()
+    outs = db.query(MessageLog).filter(MessageLog.whatsapp_number == phone2, MessageLog.direction == "outbound").order_by(MessageLog.id.asc()).all()
+    assert len(outs) == 2
+    assert outs[0].message_type == "interactive"
+    assert outs[1].message_type == "text"
+    db.close()

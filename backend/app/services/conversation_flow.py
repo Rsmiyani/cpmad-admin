@@ -84,6 +84,9 @@ class ConversationFlow:
         wa_msg_id = message.get("id")
         text = message.get("text", {}).get("body", "").strip() if msg_type == "text" else ""
 
+        if msg_type == "reaction":
+            return
+
         if text.lower() in {"hi", "hello", "menu", "restart", "start"}:
             conv.human_handoff = False
             await self._send_main_menu(phone, conv)
@@ -127,7 +130,11 @@ class ConversationFlow:
         context = json.loads(conv.context_json or "{}")
 
         if conv.state == "BROWSE_PRODUCTS" and reply_id and reply_id.startswith("prod_"):
-            prod_id = int(reply_id.split("_", 1)[1])
+            try:
+                prod_id = int(reply_id.split("_", 1)[1])
+            except ValueError:
+                await self.wa.send_text(phone, "Invalid product selection. Please choose an item from the menu.")
+                return
             product = await self.backend.get_product(prod_id)
             variants = self._priced_available_variants(product) if product else []
             if not product or not product.get("available") or not variants:
@@ -183,7 +190,11 @@ class ConversationFlow:
             return
 
         if conv.state == "SELECT_VARIANT" and reply_id and reply_id.startswith("var_"):
-            selected_vid = int(reply_id.split("_", 1)[1])
+            try:
+                selected_vid = int(reply_id.split("_", 1)[1])
+            except ValueError:
+                await self.wa.send_text(phone, "Invalid weight selection. Please choose a valid button.")
+                return
             prod_ctx = context.get("selected_product") or {}
             product = await self.backend.get_product(prod_ctx.get("id")) if prod_ctx.get("id") else None
             variants = self._priced_available_variants(product) if product else []
@@ -425,6 +436,29 @@ class ConversationFlow:
             await self.wa.send_text(
                 phone,
                 "Thank you! Your support request has been logged and our bakery team will reply here shortly.",
+            )
+            return
+
+        # Handle stale/expired interactive button or list taps without resetting active state
+        # or spamming the full Welcome menu repeatedly.
+        if reply_id:
+            await self.wa.send_text(
+                phone,
+                "That option is from an earlier step and has expired. Please use the latest message above, or type *menu* to start over.",
+            )
+            return
+
+        if conv.state == "CUSTOM_CAKE_DETAILS":
+            await self.wa.send_text(
+                phone,
+                "Please complete the custom cake form link sent above, or type *menu* to return to the main menu.",
+            )
+            return
+
+        if conv.state == "MAIN_MENU":
+            await self.wa.send_text(
+                phone,
+                "Please tap *Open Menu* above to choose an option, or type *menu* to see the menu again.",
             )
             return
 
