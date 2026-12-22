@@ -99,6 +99,18 @@ class WhatsAppClient:
             "interactive": interactive,
         })
 
+    async def send_location_request(self, to: str, body: str) -> str | None:
+        return await self.send_payload(to, "interactive", {
+            "messaging_product": "whatsapp",
+            "to": to,
+            "type": "interactive",
+            "interactive": {
+                "type": "location_request_message",
+                "body": {"text": body},
+                "action": {"name": "send_location"},
+            },
+        })
+
     async def send_document(
         self,
         to: str,

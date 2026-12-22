@@ -1,4 +1,5 @@
 import json
+import re
 import uuid
 from sqlalchemy.orm import Session
 
@@ -9,12 +10,28 @@ from app.services.backend_client import MainBackendClient
 from app.services.media_service import MediaService
 from app.services.supabase_storage import SupabaseStorageService
 from app.services.whatsapp_client import WhatsAppClient
-from app.utils.pricing import normalize_cake_code
+from app.utils.pricing import format_weight_label, normalize_cake_code
 from app.utils.validators import validate_image_bytes, validate_positive_quantity
 
 
 class ConversationFlow:
     """Persistent, rule-based state machine for BakeBridge WhatsApp ordering."""
+
+    _MAPS_URL_RE = re.compile(
+        r"https?://(?:www\.|maps\.)?(?:google\.[a-z.]+/maps|goo\.gl/maps|maps\.app\.goo\.gl)\S*",
+        re.IGNORECASE,
+    )
+    MAX_CUSTOM_CAKE_IMAGES = 3
+    CUSTOM_CAKE_WEIGHTS_G = tuple(range(500, 5001, 500))
+    CUSTOM_CAKE_FLAVOURS = (
+        ("cc_flv_choc_truffle", "Chocolate Truffle", "Rich ganache cake"),
+        ("cc_flv_butterscotch", "Butterscotch", "Crunchy caramel flavour"),
+        ("cc_flv_red_velvet", "Red Velvet", "Cream cheese frosting"),
+        ("cc_flv_pineapple", "Pineapple", "Fresh & fruity classic"),
+        ("cc_flv_vanilla", "Vanilla", "Light & classic sponge"),
+        ("cc_flv_black_forest", "Black Forest", "Chocolate & cherry"),
+        ("cc_flv_other", "Other", "Mention flavour in notes"),
+    )
 
     def __init__(self, db: Session):
         self.db = db
@@ -68,7 +85,6 @@ class ConversationFlow:
                 {
                     "title": "BakeBridge Services",
                     "rows": [
-                        {"id": "menu_browse", "title": "Browse Products", "description": "View our fresh cakes & pastries"},
                         {"id": "menu_order", "title": "Place an Order", "description": "Order from our catalogue"},
                         {"id": "menu_custom", "title": "Custom Cake", "description": "Design your own cake with a photo"},
                         {"id": "menu_track", "title": "Track My Order", "description": "Check live order status"},
@@ -112,10 +128,17 @@ class ConversationFlow:
             await self._send_catalogue_pdf(phone, conv)
             return
         if reply_id == "menu_custom":
-            self._set_state(conv, "CUSTOM_CAKE_IMAGE_PENDING", {"sender_name": sender_name})
+            self._set_state(
+                conv,
+                "CUSTOM_CAKE_IMAGE_PENDING",
+                {"sender_name": sender_name, "image_count": 0, "captions": []},
+            )
             await self.wa.send_text(
                 phone,
-                "Great! Let's create your custom cake.\n\nPlease send us a reference image of the cake design you want.",
+                "Great! Let's create your custom cake.\n\n"
+                "Please send *1 to 3 reference photos* of the cake design you want. "
+                "You can also include notes in the photo caption.\n\n"
+                "Type *menu* anytime to cancel.",
             )
             return
         if reply_id == "menu_track":
@@ -138,7 +161,7 @@ class ConversationFlow:
             await self._handle_cake_code_lookup(phone, conv, context, text)
             return
 
-        if conv.state in {"MAIN_MENU", "BROWSE_PRODUCTS"} and text:
+        if conv.state in {"WELCOME", "MAIN_MENU", "BROWSE_PRODUCTS"} and text:
             direct_code = normalize_cake_code(text)
             if direct_code and direct_code.startswith("GK-"):
                 await self._handle_cake_code_lookup(phone, conv, context, text)
@@ -356,16 +379,44 @@ class ConversationFlow:
                 fulfilment = "pickup" if reply_id == "checkout_pickup" else "delivery"
                 context["fulfilment_type"] = fulfilment
                 self._set_state(conv, "COLLECT_CUSTOMER_DETAILS", context)
-                prompt = (
-                    "Please enter your preferred pickup date and time (e.g., Tomorrow 5 PM):"
-                    if fulfilment == "pickup"
-                    else "Please enter your full delivery address (Street, Area, City, Pincode):"
-                )
-                await self.wa.send_text(phone, prompt)
+                if fulfilment == "pickup":
+                    await self.wa.send_text(
+                        phone,
+                        "Please enter your preferred pickup date and time (e.g., Tomorrow 5 PM):",
+                    )
+                else:
+                    await self.wa.send_location_request(
+                        phone,
+                        "Please share your delivery location using the button below (or paste a Google Maps link).",
+                    )
                 return
 
-        if conv.state == "COLLECT_CUSTOMER_DETAILS" and text:
-            context["fulfilment_details"] = text
+        if conv.state == "COLLECT_CUSTOMER_DETAILS":
+            fulfilment = context.get("fulfilment_type", "pickup")
+            fulfilment_details: str | None = None
+
+            if fulfilment == "delivery":
+                fulfilment_details, loc_err = self._extract_delivery_location(msg_type, message, text)
+                if loc_err == "missing_coords":
+                    await self.wa.send_text(
+                        phone,
+                        "We couldn't read those coordinates. Please share your location pin again or paste a Google Maps link.",
+                    )
+                    return
+                if loc_err == "not_a_link":
+                    await self.wa.send_location_request(
+                        phone,
+                        "Please tap *Send Location* below (or attach 📎 → Location), or paste a valid Google Maps link for delivery.",
+                    )
+                    return
+                if loc_err == "ignore":
+                    return
+            elif text:
+                fulfilment_details = text
+            else:
+                return
+
+            context["fulfilment_details"] = fulfilment_details
             cart = context.get("cart", [])
             total = 0.0
             summary_lines = []
@@ -425,7 +476,7 @@ class ConversationFlow:
             summary = (
                 f"Your Order Summary\n\n{lines}\n\n"
                 f"Total: ₹{total:.2f}\n"
-                f"Fulfilment: {context['fulfilment_type'].title()} ({text})\n\n"
+                f"Fulfilment: {fulfilment.title()} ({fulfilment_details})\n\n"
                 "Would you like to confirm this order?"
             )
             self._set_state(conv, "AWAITING_CONFIRMATION", context)
@@ -462,11 +513,65 @@ class ConversationFlow:
                 await self._send_main_menu(phone, conv)
                 return
 
+        if reply_id == "cancel_flow" and conv.state in {
+            "CUSTOM_CAKE_IMAGE_PENDING",
+            "CUSTOM_CAKE_WEIGHT",
+            "CUSTOM_CAKE_FLAVOUR",
+            "CUSTOM_CAKE_DETAILS",
+            "CUSTOM_CAKE_FULFILMENT",
+            "CUSTOM_CAKE_FULFILMENT_DETAILS",
+            "CUSTOM_CAKE_CONFIRM",
+        }:
+            self._cancel_custom_cake_draft(phone, context.get("request_code"))
+            await self._send_main_menu(phone, conv)
+            return
+
         if conv.state == "CUSTOM_CAKE_IMAGE_PENDING":
-            if msg_type != "image":
-                await self.wa.send_text(phone, "Please send a *photo/image* of the cake design you want.")
+            image_count = int(context.get("image_count") or 0)
+            if reply_id == "cc_done_images":
+                if image_count < 1:
+                    await self.wa.send_text(
+                        phone,
+                        "Please send at least *1 reference photo* of your cake design before continuing.",
+                    )
+                    return
+                await self._send_custom_cake_weight_list(phone, conv, context)
                 return
-            media_id = message.get("image", {}).get("id")
+
+            if msg_type != "image":
+                if reply_id:
+                    await self.wa.send_text(
+                        phone,
+                        "That option is from an earlier step and has expired. Please send a photo or use the latest buttons above.",
+                    )
+                    return
+                if image_count == 0:
+                    await self.wa.send_text(
+                        phone,
+                        "Please send a *photo/image* of the cake design you want (up to 3 photos).",
+                    )
+                else:
+                    remaining = self.MAX_CUSTOM_CAKE_IMAGES - image_count
+                    await self.wa.send_buttons(
+                        phone,
+                        f"You have uploaded {image_count}/{self.MAX_CUSTOM_CAKE_IMAGES} photo(s). "
+                        f"Send up to {remaining} more, or tap *Done Uploading* to continue.",
+                        [("cc_done_images", "Done Uploading"), ("cancel_flow", "Cancel")],
+                    )
+                return
+
+            if image_count >= self.MAX_CUSTOM_CAKE_IMAGES:
+                await self._send_custom_cake_weight_list(
+                    phone,
+                    conv,
+                    context,
+                    lead_in=f"Maximum {self.MAX_CUSTOM_CAKE_IMAGES} photos already saved. Let's pick your cake weight!",
+                )
+                return
+
+            image_obj = message.get("image") or {}
+            media_id = image_obj.get("id")
+            caption = str(image_obj.get("caption") or "").strip()
             try:
                 raw_bytes = await self.media.download_whatsapp_media(media_id)
                 valid, mime_or_err, ext = validate_image_bytes(raw_bytes)
@@ -478,15 +583,25 @@ class ConversationFlow:
                 await self.wa.send_text(phone, "Sorry, we couldn't process that image. Please try sending it again.")
                 return
 
-            req_code = f"BB-CUSTOM-{uuid.uuid4().hex[:6].upper()}"
-            req = CustomCakeRequest(
-                request_code=req_code,
-                whatsapp_number=phone,
-                customer_name=sender_name,
-                status="DETAILS_PENDING",
+            req_code = context.get("request_code")
+            req = (
+                self.db.query(CustomCakeRequest)
+                .filter(CustomCakeRequest.request_code == req_code, CustomCakeRequest.whatsapp_number == phone)
+                .first()
+                if req_code
+                else None
             )
-            self.db.add(req)
-            self.db.flush()
+            if not req:
+                req_code = f"BB-CUSTOM-{uuid.uuid4().hex[:6].upper()}"
+                req = CustomCakeRequest(
+                    request_code=req_code,
+                    whatsapp_number=phone,
+                    customer_name=context.get("sender_name") or sender_name,
+                    status="DETAILS_PENDING",
+                )
+                self.db.add(req)
+                self.db.flush()
+
             self.db.add(
                 CustomCakeImage(
                     request_id=req.id,
@@ -496,13 +611,216 @@ class ConversationFlow:
                 )
             )
             self.db.commit()
-            self._set_state(conv, "CUSTOM_CAKE_DETAILS", {"request_code": req_code})
-            form_url = f"{self.settings.admin_app_url.rstrip('/')}/custom-cake/{req_code}"
-            await self.wa.send_text(
+
+            image_count += 1
+            captions = list(context.get("captions") or [])
+            if caption:
+                captions.append(caption)
+            context["request_code"] = req_code
+            context["image_count"] = image_count
+            context["captions"] = captions
+
+            if image_count >= self.MAX_CUSTOM_CAKE_IMAGES:
+                await self._send_custom_cake_weight_list(
+                    phone,
+                    conv,
+                    context,
+                    lead_in=f"Photo {image_count}/{self.MAX_CUSTOM_CAKE_IMAGES} saved! Now let's select your cake weight.",
+                )
+                return
+
+            self._set_state(conv, "CUSTOM_CAKE_IMAGE_PENDING", context)
+            remaining = self.MAX_CUSTOM_CAKE_IMAGES - image_count
+            caption_note = f"\nNote saved: _{caption[:120]}_" if caption else ""
+            await self.wa.send_buttons(
                 phone,
-                f"Thank you for sharing your cake design!\n\nPlease complete the following form so our bakery team can understand your requirements:\n{form_url}",
+                f"Photo {image_count}/{self.MAX_CUSTOM_CAKE_IMAGES} saved!{caption_note}\n\n"
+                f"Send another photo (up to {remaining} more), or tap *Done Uploading* to continue.",
+                [("cc_done_images", "Done Uploading"), ("cancel_flow", "Cancel")],
             )
             return
+
+        if conv.state == "CUSTOM_CAKE_WEIGHT":
+            if reply_id and reply_id.startswith("cc_wt_"):
+                try:
+                    weight_g = int(reply_id.split("_", 2)[2])
+                except (ValueError, IndexError):
+                    await self.wa.send_text(phone, "Invalid weight selection. Please pick a weight from the list.")
+                    return
+                if weight_g not in self.CUSTOM_CAKE_WEIGHTS_G:
+                    await self.wa.send_text(phone, "Please select a valid weight from 500 GM to 5 KG.")
+                    return
+                context["weight"] = format_weight_label(weight_g)
+                self._set_state(conv, "CUSTOM_CAKE_FLAVOUR", context)
+                await self.wa.send_list(
+                    to=phone,
+                    header="Select Cake Flavour",
+                    body=f"Weight selected: *{context['weight']}*\n\nWhich flavour would you like?",
+                    button_label="Choose Flavour",
+                    sections=[
+                        {
+                            "title": "Available Flavours",
+                            "rows": [
+                                {"id": fid, "title": title, "description": desc}
+                                for fid, title, desc in self.CUSTOM_CAKE_FLAVOURS
+                            ],
+                        }
+                    ],
+                )
+                return
+            if not reply_id:
+                await self.wa.send_text(
+                    phone,
+                    "Please tap *Choose Weight* above to pick your cake weight, or type *menu* to cancel.",
+                )
+                return
+
+        if conv.state == "CUSTOM_CAKE_FLAVOUR":
+            flavour_map = {fid: title for fid, title, _ in self.CUSTOM_CAKE_FLAVOURS}
+            if reply_id in flavour_map:
+                chosen_flavour = flavour_map[reply_id]
+                context["flavour"] = chosen_flavour
+                self._set_state(conv, "CUSTOM_CAKE_DETAILS", context)
+                other_hint = (
+                    "\n• Since you selected *Other*, please mention your preferred flavour too."
+                    if chosen_flavour == "Other"
+                    else ""
+                )
+                await self.wa.send_text(
+                    phone,
+                    f"Great choice! *{context.get('weight', '')} {chosen_flavour}*\n\n"
+                    "Share any details for your cake (optional):\n"
+                    "• Occasion, message on cake, needed date, shape, or eggless preference"
+                    f"{other_hint}\n"
+                    "• Example: _Birthday, 'Happy Birthday Riya', 25 Dec, Round, eggless_\n\n"
+                    "_(Custom cakes usually need 24–48 hrs notice. Reply *skip* to continue without notes.)_",
+                )
+                return
+            if not reply_id:
+                await self.wa.send_text(
+                    phone,
+                    "Please tap *Choose Flavour* above to select a flavour, or type *menu* to cancel.",
+                )
+                return
+
+        if conv.state == "CUSTOM_CAKE_DETAILS" and text:
+            context["notes"] = "" if text.lower() == "skip" else text
+            self._set_state(conv, "CUSTOM_CAKE_FULFILMENT", context)
+            await self.wa.send_buttons(
+                phone,
+                "How would you like to receive your custom cake?",
+                [
+                    ("cc_fulfil_pickup", "Pickup"),
+                    ("cc_fulfil_delivery", "Home Delivery"),
+                    ("cancel_flow", "Cancel"),
+                ],
+            )
+            return
+
+        if conv.state == "CUSTOM_CAKE_FULFILMENT":
+            if reply_id in {"cc_fulfil_pickup", "cc_fulfil_delivery"}:
+                fulfilment = "pickup" if reply_id == "cc_fulfil_pickup" else "delivery"
+                context["fulfilment_type"] = fulfilment
+                self._set_state(conv, "CUSTOM_CAKE_FULFILMENT_DETAILS", context)
+                if fulfilment == "pickup":
+                    await self.wa.send_text(
+                        phone,
+                        "Please enter your preferred pickup date and time (e.g., 25 Dec, 5 PM):",
+                    )
+                else:
+                    await self.wa.send_location_request(
+                        phone,
+                        "Please share your delivery location using the button below (or paste a Google Maps link).",
+                    )
+                return
+            if not reply_id:
+                await self.wa.send_text(
+                    phone,
+                    "Please choose *Pickup* or *Home Delivery* using the buttons above, or type *menu* to cancel.",
+                )
+                return
+
+        if conv.state == "CUSTOM_CAKE_FULFILMENT_DETAILS":
+            fulfilment = context.get("fulfilment_type", "pickup")
+            fulfilment_details: str | None = None
+            if fulfilment == "delivery":
+                fulfilment_details, loc_err = self._extract_delivery_location(msg_type, message, text)
+                if loc_err == "missing_coords":
+                    await self.wa.send_text(
+                        phone,
+                        "We couldn't read those coordinates. Please share your location pin again or paste a Google Maps link.",
+                    )
+                    return
+                if loc_err == "not_a_link":
+                    await self.wa.send_location_request(
+                        phone,
+                        "Please tap *Send Location* below (or attach 📎 → Location), or paste a valid Google Maps link for delivery.",
+                    )
+                    return
+                if loc_err == "ignore":
+                    return
+            elif text:
+                fulfilment_details = text
+            elif reply_id:
+                await self.wa.send_text(
+                    phone,
+                    "That option is from an earlier step and has expired. Please enter your pickup date and time, or type *menu* to cancel.",
+                )
+                return
+            else:
+                return
+
+            context["fulfilment_details"] = fulfilment_details
+            summary = self._build_custom_cake_summary(context)
+            self._set_state(conv, "CUSTOM_CAKE_CONFIRM", context)
+            await self.wa.send_buttons(
+                phone,
+                summary,
+                [("cc_submit", "Submit Request"), ("cancel_flow", "Cancel")],
+            )
+            return
+
+        if conv.state == "CUSTOM_CAKE_CONFIRM":
+            if reply_id == "cc_submit":
+                req_code = context.get("request_code")
+                req = (
+                    self.db.query(CustomCakeRequest)
+                    .filter(CustomCakeRequest.request_code == req_code, CustomCakeRequest.whatsapp_number == phone)
+                    .first()
+                    if req_code
+                    else None
+                )
+                if not req:
+                    await self._send_main_menu(phone, conv)
+                    return
+
+                fulfilment = context.get("fulfilment_type", "pickup")
+                fulfilment_details = str(context.get("fulfilment_details") or "").strip()
+                notes_combined = self._combine_custom_cake_notes(context, include_fulfilment=True)
+
+                req.weight = str(context.get("weight") or "")[:40] or None
+                req.flavour = str(context.get("flavour") or "")[:80] or None
+                req.fulfilment_type = fulfilment[:20]
+                if fulfilment == "pickup" and fulfilment_details:
+                    req.required_date = fulfilment_details[:60]
+                req.special_instructions = notes_combined or None
+                req.status = "QUOTE_PENDING"
+                self.db.commit()
+
+                self._set_state(conv, "MAIN_MENU", {})
+                await self.wa.send_text(
+                    phone,
+                    f"Custom cake request *{req.request_code}* submitted!\n\n"
+                    "Our bakery team will review your design and send you a price quotation here on WhatsApp shortly.\n\n"
+                    "Type *menu* anytime to return to the main menu.",
+                )
+                return
+            if not reply_id:
+                await self.wa.send_text(
+                    phone,
+                    "Please tap *Submit Request* to send your custom cake request, or *Cancel* to start over.",
+                )
+                return
 
         if conv.state == "CUSTOM_CAKE_APPROVAL_PENDING" and reply_id in {"accept_quote", "reject_quote"}:
             req_code = context.get("request_code")
@@ -566,7 +884,7 @@ class ConversationFlow:
         if conv.state == "CUSTOM_CAKE_DETAILS":
             await self.wa.send_text(
                 phone,
-                "Please complete the custom cake form link sent above, or type *menu* to return to the main menu.",
+                "Please reply with your cake details (or type *skip* to continue without notes), or type *menu* to cancel.",
             )
             return
 
@@ -734,3 +1052,113 @@ class ConversationFlow:
             button_label="View Products",
             sections=[{"title": "Available Items", "rows": rows}],
         )
+
+    def _extract_delivery_location(
+        self, msg_type: str | None, message: dict, text: str
+    ) -> tuple[str | None, str | None]:
+        """Extract a Google Maps link from a WhatsApp location pin or text message."""
+        if msg_type == "location":
+            loc = message.get("location") or {}
+            lat = loc.get("latitude")
+            lng = loc.get("longitude")
+            if lat is None or lng is None:
+                return None, "missing_coords"
+            maps_url = f"https://www.google.com/maps?q={lat},{lng}"
+            label_parts = [
+                str(loc.get("name", "")).strip(),
+                str(loc.get("address", "")).strip(),
+            ]
+            extra = ", ".join(p for p in label_parts if p)
+            return (f"{extra} — {maps_url}" if extra else maps_url), None
+        if text:
+            match = self._MAPS_URL_RE.search(text)
+            if match:
+                return match.group(0), None
+            return None, "not_a_link"
+        return None, "ignore"
+
+    def _cancel_custom_cake_draft(self, phone: str, req_code: str | None) -> None:
+        if not req_code:
+            return
+        req = (
+            self.db.query(CustomCakeRequest)
+            .filter(CustomCakeRequest.request_code == req_code, CustomCakeRequest.whatsapp_number == phone)
+            .first()
+        )
+        if req and req.status == "DETAILS_PENDING":
+            req.status = "CANCELLED"
+            self.db.commit()
+
+    async def _send_custom_cake_weight_list(
+        self,
+        phone: str,
+        conv: Conversation,
+        context: dict,
+        *,
+        lead_in: str | None = None,
+    ) -> None:
+        self._set_state(conv, "CUSTOM_CAKE_WEIGHT", context)
+        count = int(context.get("image_count") or 0)
+        body = (
+            f"{lead_in}\n\nSelect your preferred cake weight (500 GM to 5 KG):"
+            if lead_in
+            else f"{count} reference photo(s) attached.\n\nSelect your preferred cake weight (500 GM to 5 KG):"
+        )
+        await self.wa.send_list(
+            to=phone,
+            header="Select Cake Weight",
+            body=body,
+            button_label="Choose Weight",
+            sections=[
+                {
+                    "title": "Weight Options",
+                    "rows": [
+                        {
+                            "id": f"cc_wt_{wg}",
+                            "title": format_weight_label(wg)[:24],
+                            "description": "Custom quote",
+                        }
+                        for wg in self.CUSTOM_CAKE_WEIGHTS_G
+                    ],
+                }
+            ],
+        )
+
+    @staticmethod
+    def _combine_custom_cake_notes(context: dict, *, include_fulfilment: bool = False) -> str:
+        parts: list[str] = []
+        captions = [str(c).strip() for c in (context.get("captions") or []) if str(c).strip()]
+        if captions:
+            parts.append("Photo notes: " + " | ".join(captions))
+        notes = str(context.get("notes") or "").strip()
+        if notes:
+            parts.append("Customer notes: " + notes)
+        if include_fulfilment:
+            fulfilment = context.get("fulfilment_type", "pickup")
+            fulfilment_details = str(context.get("fulfilment_details") or "").strip()
+            if fulfilment_details:
+                label = "Delivery Location" if fulfilment == "delivery" else "Pickup"
+                parts.append(f"{label}: {fulfilment_details}")
+        return "\n".join(parts)
+
+    def _build_custom_cake_summary(self, context: dict) -> str:
+        req_code = context.get("request_code", "")
+        count = int(context.get("image_count") or 0)
+        weight = context.get("weight", "-")
+        flavour = context.get("flavour", "-")
+        fulfilment = context.get("fulfilment_type", "pickup")
+        fulfilment_details = context.get("fulfilment_details", "-")
+        notes_preview = self._combine_custom_cake_notes(context, include_fulfilment=False) or "None"
+        if len(notes_preview) > 350:
+            notes_preview = notes_preview[:347] + "..."
+        summary = (
+            f"Custom Cake Summary\n\n"
+            f"Request ID: *{req_code}*\n"
+            f"Photos: {count}\n"
+            f"Weight: {weight}\n"
+            f"Flavour: {flavour}\n"
+            f"Notes: {notes_preview}\n"
+            f"Fulfilment: {fulfilment.title()} ({fulfilment_details})\n\n"
+            "Submit this request for a price quotation?"
+        )
+        return summary if len(summary) <= 1024 else summary[:1021] + "..."

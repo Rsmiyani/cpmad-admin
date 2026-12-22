@@ -254,3 +254,91 @@ def test_whatsapp_catalogue_pdf_and_code_order_flow(cat_client, monkeypatch):
     db = get_session_factory()()
     assert db.query(Conversation).filter_by(whatsapp_number=phone3).first().state == "SELECT_QUANTITY"
     db.close()
+
+
+def test_main_menu_hides_browse_products_and_delivery_uses_location(cat_client, monkeypatch):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "whatsapp_app_secret", "")
+    monkeypatch.setattr(settings, "whatsapp_access_token", "")
+
+    # Ensure catalogue is imported
+    db = get_session_factory()()
+    import_catalogue_from_json(db, CAKES_JSON, activate_priced=True)
+    db.close()
+
+    # 1. Verify "Browse Products" is NOT in Main Menu
+    phone = "919777000111"
+    assert _wa_event(cat_client, phone, "wamid.loc1", {"type": "text", "text": {"body": "Hi"}}).status_code == 200
+    db = get_session_factory()()
+    menu_msg = db.query(MessageLog).filter_by(whatsapp_number=phone, direction="outbound").order_by(MessageLog.id.desc()).first()
+    assert "Browse Products" not in menu_msg.payload_json
+    assert "Place an Order" in menu_msg.payload_json
+    db.close()
+
+    # 2. Native WhatsApp location pin flow
+    assert _wa_event(cat_client, phone, "wamid.loc2", {"type": "text", "text": {"body": "GK-01"}}).status_code == 200
+    assert _wa_event(
+        cat_client, phone, "wamid.loc3", {"type": "interactive", "interactive": {"type": "list_reply", "list_reply": {"id": "wt_1000"}}}
+    ).status_code == 200
+    assert _wa_event(cat_client, phone, "wamid.loc4", {"type": "text", "text": {"body": "1"}}).status_code == 200
+    assert _wa_event(
+        cat_client, phone, "wamid.loc5", {"type": "interactive", "interactive": {"type": "button_reply", "button_reply": {"id": "checkout_delivery"}}}
+    ).status_code == 200
+
+    db = get_session_factory()()
+    req_msg = db.query(MessageLog).filter_by(whatsapp_number=phone, direction="outbound").order_by(MessageLog.id.desc()).first()
+    assert "location_request_message" in req_msg.payload_json
+    db.close()
+
+    # Plain non-link text stays in COLLECT_CUSTOMER_DETAILS and re-prompts for location
+    assert _wa_event(cat_client, phone, "wamid.loc_bad", {"type": "text", "text": {"body": "near the park"}}).status_code == 200
+    db = get_session_factory()()
+    assert db.query(Conversation).filter_by(whatsapp_number=phone).first().state == "COLLECT_CUSTOMER_DETAILS"
+    db.close()
+
+    # Share native location pin -> stores Google Maps URL in orders.delivery_address
+    assert _wa_event(
+        cat_client,
+        phone,
+        "wamid.loc6",
+        {
+            "type": "location",
+            "location": {
+                "latitude": 23.0225,
+                "longitude": 72.5714,
+                "name": "Navrangpura Home",
+                "address": "Ahmedabad, Gujarat",
+            },
+        },
+    ).status_code == 200
+    assert _wa_event(
+        cat_client, phone, "wamid.loc7", {"type": "interactive", "interactive": {"type": "button_reply", "button_reply": {"id": "confirm_order"}}}
+    ).status_code == 200
+
+    db = get_session_factory()()
+    order = db.query(Order).filter_by(idempotency_key=f"wa:{phone}:wamid.loc7").first()
+    assert order is not None
+    assert order.fulfilment_type == "delivery"
+    assert "https://www.google.com/maps?q=23.0225,72.5714" in order.delivery_address
+    assert "Navrangpura Home" in order.delivery_address
+    db.close()
+
+    # 3. Google Maps link pasted as text also accepted
+    phone2 = "919777000222"
+    assert _wa_event(cat_client, phone2, "wamid.gl1", {"type": "text", "text": {"body": "GK-125"}}).status_code == 200
+    assert _wa_event(cat_client, phone2, "wamid.gl2", {"type": "text", "text": {"body": "1"}}).status_code == 200
+    assert _wa_event(
+        cat_client, phone2, "wamid.gl3", {"type": "interactive", "interactive": {"type": "button_reply", "button_reply": {"id": "checkout_delivery"}}}
+    ).status_code == 200
+    assert _wa_event(
+        cat_client, phone2, "wamid.gl4", {"type": "text", "text": {"body": "Here is my pin https://maps.app.goo.gl/xyz123"}}
+    ).status_code == 200
+    assert _wa_event(
+        cat_client, phone2, "wamid.gl5", {"type": "interactive", "interactive": {"type": "button_reply", "button_reply": {"id": "confirm_order"}}}
+    ).status_code == 200
+
+    db = get_session_factory()()
+    order2 = db.query(Order).filter_by(idempotency_key=f"wa:{phone2}:wamid.gl5").first()
+    assert order2 is not None
+    assert order2.delivery_address == "https://maps.app.goo.gl/xyz123"
+    db.close()
