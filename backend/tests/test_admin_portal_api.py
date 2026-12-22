@@ -667,6 +667,11 @@ def test_dashboard_overview_empty_and_populated(ctx):
     assert len(ov["quick_alerts"]) >= 3
     assert len(ov["pending_orders"]) == 2
     assert len(ov["upcoming_schedule"]) == 2
+    assert ov["upcoming_schedule"][0]["day_label"].startswith("Today (")
+    assert ov["upcoming_schedule"][0]["pickups"] == 1
+    assert ov["upcoming_schedule"][0]["deliveries"] == 1
+    assert ov["upcoming_schedule"][1]["day_label"].startswith("Tomorrow (")
+    assert ov["quick_alerts"][0]["subtitle"]
     assert len(ov["recent_orders"]) == 2
 
     # Summary endpoint still works

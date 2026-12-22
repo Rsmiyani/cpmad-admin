@@ -12,6 +12,7 @@ from app.models.conversation import Customer
 from app.models.custom_cake import CustomCakeRequest, SupportTicket
 from app.schemas.auth import AdminUserOut, DashboardModulePlaceholder, DashboardSummaryResponse
 from app.utils.location import extract_maps_url
+from app.utils.scheduling import IST, _extract_date, _extract_time
 
 router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
 
@@ -95,6 +96,103 @@ def _build_orders_series(orders: list[Order], range_key: str, now: datetime) -> 
             )
 
     return series
+
+
+def _build_two_day_schedule(active_orders: list[Order], now_utc: datetime) -> list[dict]:
+    """Group active orders into Today, Tomorrow (and Upcoming if any later orders exist)."""
+    now_local = now_utc.astimezone(IST)
+    today = now_local.date()
+    tomorrow = today + timedelta(days=1)
+
+    buckets: dict[str, dict] = {
+        "today": {
+            "day_label": f"Today ({today.day} {today.strftime('%b')})",
+            "pickups": 0,
+            "deliveries": 0,
+            "slots": [],
+        },
+        "tomorrow": {
+            "day_label": f"Tomorrow ({tomorrow.day} {tomorrow.strftime('%b')})",
+            "pickups": 0,
+            "deliveries": 0,
+            "slots": [],
+        },
+        "later": {
+            "day_label": "Upcoming (Later)",
+            "pickups": 0,
+            "deliveries": 0,
+            "slots": [],
+        },
+    }
+
+    for o in active_orders:
+        raw = (o.requested_datetime or "").strip()
+        target_date = None
+        sort_key = (9999, 12, 31, 23, 59)
+        display_slot = raw or "Time TBD"
+
+        if raw and "T" in raw:
+            try:
+                parsed = datetime.fromisoformat(raw.replace("Z", "+00:00")).astimezone(IST)
+                target_date = parsed.date()
+                hour12 = parsed.hour % 12 or 12
+                minute_part = f":{parsed.minute:02d}" if parsed.minute else ""
+                ampm = "AM" if parsed.hour < 12 else "PM"
+                display_slot = f"{hour12}{minute_part} {ampm}"
+                sort_key = (parsed.year, parsed.month, parsed.day, parsed.hour, parsed.minute)
+            except ValueError:
+                pass
+
+        if target_date is None and raw:
+            extracted_date, _ = _extract_date(raw, now_local)
+            extracted_time = _extract_time(raw)
+            if extracted_date is not None:
+                target_date = extracted_date
+                h, m = extracted_time if extracted_time else (23, 59)
+                sort_key = (target_date.year, target_date.month, target_date.day, h, m)
+                if "," in raw:
+                    display_slot = raw.split(",", 1)[1].strip() or raw
+                elif "·" in raw:
+                    display_slot = raw.split("·", 1)[1].strip() or raw
+
+        if target_date is None or target_date <= today:
+            key = "today"
+        elif target_date == tomorrow:
+            key = "tomorrow"
+        else:
+            key = "later"
+            if target_date is not None:
+                date_tag = f"{target_date.day} {target_date.strftime('%b')}"
+                if date_tag.lower() not in display_slot.lower():
+                    display_slot = f"{date_tag}, {display_slot}"
+
+        bucket = buckets[key]
+        if o.fulfilment_type == "delivery":
+            bucket["deliveries"] += 1
+        else:
+            bucket["pickups"] += 1
+        bucket["slots"].append((sort_key, display_slot))
+
+    result: list[dict] = []
+    for key in ("today", "tomorrow", "later"):
+        b = buckets[key]
+        total = b["pickups"] + b["deliveries"]
+        if key == "later" and total == 0:
+            continue
+        if b["slots"]:
+            b["slots"].sort(key=lambda item: item[0])
+            next_slot = f"Next: {b['slots'][0][1]}"
+        else:
+            next_slot = "No orders scheduled"
+        result.append(
+            {
+                "day_label": b["day_label"],
+                "pickups": b["pickups"],
+                "deliveries": b["deliveries"],
+                "next_slot": next_slot,
+            }
+        )
+    return result
 
 
 def _order_preview(order: Order, cust_map: dict[int, Customer]) -> dict:
@@ -309,7 +407,8 @@ def get_dashboard_overview(
                 "id": "pending_orders",
                 "severity": "warning",
                 "title": f"{len(pending_orders_all)} order(s) awaiting confirmation",
-                "detail": "Confirm new orders to begin preparation.",
+                "subtitle": "Confirm new orders to begin preparation.",
+                "time_ago": "Live",
                 "action_route": "/orders",
             }
         )
@@ -319,7 +418,8 @@ def get_dashboard_overview(
                 "id": "quote_pending",
                 "severity": "info",
                 "title": f"{quote_pending_count} custom cake quote(s) pending",
-                "detail": "Review reference photos and send quotations.",
+                "subtitle": "Review reference photos and send quotations.",
+                "time_ago": "Live",
                 "action_route": "/inquiries",
             }
         )
@@ -329,7 +429,8 @@ def get_dashboard_overview(
                 "id": "open_support",
                 "severity": "urgent",
                 "title": f"{open_support_count} open support ticket(s)",
-                "detail": "Customers are waiting for team assistance.",
+                "subtitle": "Customers are waiting for team assistance.",
+                "time_ago": "Live",
                 "action_route": "/inquiries",
             }
         )
@@ -339,7 +440,8 @@ def get_dashboard_overview(
                 "id": "pending_payments",
                 "severity": "info",
                 "title": f"₹{pending_payments_amount:,.2f} pending payments",
-                "detail": "Follow up with payment reminders if needed.",
+                "subtitle": "Follow up with payment reminders if needed.",
+                "time_ago": "Live",
                 "action_route": "/orders",
             }
         )
@@ -359,6 +461,6 @@ def get_dashboard_overview(
         "top_categories": top_categories,
         "pending_orders": [_order_preview(o, cust_map) for o in pending_orders_all[:5]],
         "quick_alerts": quick_alerts,
-        "upcoming_schedule": [_order_preview(o, cust_map) for o in active_orders[:6]],
+        "upcoming_schedule": _build_two_day_schedule(active_orders, now),
         "recent_orders": [_order_preview(o, cust_map) for o in orders[:6]],
     }
