@@ -33,14 +33,9 @@ class BakeBridgeTheme {
 
   static List<BoxShadow> get softShadow => [
         BoxShadow(
-          color: BakeBridgeColors.text.withValues(alpha: 0.06),
-          blurRadius: 24,
-          offset: const Offset(0, 8),
-        ),
-        BoxShadow(
-          color: BakeBridgeColors.text.withValues(alpha: 0.03),
-          blurRadius: 6,
-          offset: const Offset(0, 2),
+          color: BakeBridgeColors.text.withValues(alpha: 0.045),
+          blurRadius: 10,
+          offset: const Offset(0, 3),
         ),
       ];
 

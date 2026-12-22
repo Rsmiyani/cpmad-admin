@@ -122,14 +122,30 @@ class CustomCakeReference {
   const CustomCakeReference({
     required this.requestCode,
     required this.flavour,
-    required this.photoCaptions,
-    required this.imageAssets,
+    this.photoCaptions = const [],
+    this.imageAssets = const [],
+    this.imageUrls = const [],
+    this.notes = '',
   });
 
   final String requestCode;
   final String flavour;
   final List<String> photoCaptions;
   final List<String> imageAssets;
+  final List<String> imageUrls;
+  final String notes;
+
+  int get totalPhotoCount => imageUrls.length + imageAssets.length;
+
+  factory CustomCakeReference.fromJson(Map<String, dynamic> json) {
+    return CustomCakeReference(
+      requestCode: (json['request_code'] ?? '').toString(),
+      flavour: (json['flavour'] ?? 'Custom Cake').toString(),
+      photoCaptions: parseJsonStringList(json['photo_captions']),
+      imageUrls: parseJsonStringList(json['image_urls']),
+      notes: (json['notes'] ?? '').toString(),
+    );
+  }
 }
 
 class OrderTemplateEvent {
@@ -261,9 +277,19 @@ class OrderRecord {
       deliveryPlaceLabel: placeLabel,
       deliveryMapsUrl: json['delivery_maps_url']?.toString(),
       requestedDatetime: json['requested_datetime']?.toString(),
-      notes: (json['notes'] ?? '').toString(),
+      notes: (json['notes'] ??
+              (json['custom_cake'] is Map
+                  ? (json['custom_cake'] as Map)['notes']
+                  : null) ??
+              '')
+          .toString(),
       cakeMessage: (json['cake_message'] ?? '').toString(),
       isEggless: json['is_eggless'] == true,
+      customCake: json['custom_cake'] is Map<String, dynamic>
+          ? CustomCakeReference.fromJson(
+              json['custom_cake'] as Map<String, dynamic>,
+            )
+          : null,
     );
   }
 

@@ -24,9 +24,27 @@ class OrdersController extends StateNotifier<AsyncValue<List<OrderRecord>>> {
     state = const AsyncValue.loading();
     try {
       final orders = await _repository.fetchOrders();
+      if (!mounted) return;
       state = AsyncValue.data(orders);
     } catch (err, st) {
+      if (!mounted) return;
       state = AsyncValue.error(err, st);
+    }
+  }
+
+  /// Fetches fresh orders from the backend without flashing a full-screen spinner
+  /// when existing orders are already displayed.
+  Future<void> refreshSilently() async {
+    if (!state.hasValue) {
+      await loadOrders();
+      return;
+    }
+    try {
+      final orders = await _repository.fetchOrders();
+      if (!mounted) return;
+      state = AsyncValue.data(orders);
+    } catch (_) {
+      // Keep displaying existing orders on transient background refresh error.
     }
   }
 
@@ -131,6 +149,16 @@ class OrdersController extends StateNotifier<AsyncValue<List<OrderRecord>>> {
     final updated = await _repository.updateOrderStatus(
       order.id,
       status: OrdersStatus.dispatched,
+    );
+    _applyUpdated(updated);
+    return updated;
+  }
+
+  Future<OrderRecord> markDelivered(String orderNumber) async {
+    final order = _requireOrder(orderNumber);
+    final updated = await _repository.updateOrderStatus(
+      order.id,
+      status: OrdersStatus.completed,
     );
     _applyUpdated(updated);
     return updated;

@@ -5,6 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'package:bakebridge_admin/core/theme/app_theme.dart';
 import 'package:bakebridge_admin/features/admin_shell/presentation/widgets/admin_portal_shell.dart';
+import 'package:bakebridge_admin/features/admin_shell/presentation/widgets/image_preview_dialog.dart';
 import 'package:bakebridge_admin/features/dashboard/data/dashboard_overview_repository.dart';
 import 'package:bakebridge_admin/features/orders/data/models/order_record.dart';
 import 'package:bakebridge_admin/features/orders/presentation/providers/orders_provider.dart';
@@ -325,6 +326,24 @@ class OrderDetailPage extends ConsumerWidget {
                                           () => notifier.dispatchOrder(order.orderNumber),
                                           label: 'Dispatched',
                                           templateName: 'order_dispatched',
+                                        ),
+                              ),
+                              _TemplateActionButton(
+                                key: const Key('action_mark_delivered'),
+                                label: 'Mark Delivered',
+                                templateName: 'order_delivered',
+                                icon: Icons.task_alt_rounded,
+                                isSuccess: order.orderStatus == OrdersStatus.dispatched ||
+                                    (order.orderStatus == OrdersStatus.ready &&
+                                        order.fulfillmentType ==
+                                            OrderFulfillmentType.pickup),
+                                onPressed: order.orderStatus != OrdersStatus.ready &&
+                                        order.orderStatus != OrdersStatus.dispatched
+                                    ? null
+                                    : () => runOrderAction(
+                                          () => notifier.markDelivered(order.orderNumber),
+                                          label: 'Marked delivered',
+                                          templateName: 'order_delivered',
                                         ),
                               ),
                               _TemplateActionButton(
@@ -750,6 +769,14 @@ class _CustomCakeReferenceCard extends StatelessWidget {
     return _DetailCard(
       title: 'Custom Cake Reference (${custom.requestCode})',
       icon: Icons.photo_library_outlined,
+      trailing: custom.totalPhotoCount > 0
+          ? Text(
+              'Tap photo to enlarge',
+              style: textTheme.labelSmall?.copyWith(
+                color: BakeBridgeColors.textMuted,
+              ),
+            )
+          : null,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -769,29 +796,53 @@ class _CustomCakeReferenceCard extends StatelessWidget {
               ),
             ),
           ],
-          const SizedBox(height: 14),
-          Wrap(
-            spacing: 12,
-            runSpacing: 12,
-            children: custom.imageAssets.map((asset) {
-              return ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: Image.asset(
-                  asset,
-                  width: 128,
-                  height: 100,
-                  fit: BoxFit.cover,
+          if (custom.totalPhotoCount > 0) ...[
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 12,
+              runSpacing: 12,
+              children: [
+                ...List.generate(
+                  custom.imageUrls.length,
+                  (i) => ClickableCakeThumbnail(
+                    key: Key('order_custom_photo_$i'),
+                    imageUrl: custom.imageUrls[i],
+                    onTap: () => showImagePreviewDialog(
+                      context,
+                      imageUrls: custom.imageUrls,
+                      imageAssets: custom.imageAssets,
+                      initialIndex: i,
+                      title: 'Custom Cake ${custom.requestCode}',
+                      captions: custom.photoCaptions,
+                    ),
+                  ),
                 ),
-              );
-            }).toList(),
-          ),
-          const SizedBox(height: 10),
-          Text(
-            'Preview thumbnails shown locally. Live orders load signed URLs from private Supabase bucket custom-cake-images.',
-            style: textTheme.labelSmall?.copyWith(
-              color: BakeBridgeColors.textSubtle,
+                ...List.generate(
+                  custom.imageAssets.length,
+                  (i) => ClickableCakeThumbnail(
+                    key: Key('order_custom_asset_$i'),
+                    imageAsset: custom.imageAssets[i],
+                    onTap: () => showImagePreviewDialog(
+                      context,
+                      imageUrls: custom.imageUrls,
+                      imageAssets: custom.imageAssets,
+                      initialIndex: custom.imageUrls.length + i,
+                      title: 'Custom Cake ${custom.requestCode}',
+                      captions: custom.photoCaptions,
+                    ),
+                  ),
+                ),
+              ],
             ),
-          ),
+          ] else ...[
+            const SizedBox(height: 10),
+            Text(
+              'No reference images attached.',
+              style: textTheme.bodySmall?.copyWith(
+                color: BakeBridgeColors.textMuted,
+              ),
+            ),
+          ],
         ],
       ),
     );

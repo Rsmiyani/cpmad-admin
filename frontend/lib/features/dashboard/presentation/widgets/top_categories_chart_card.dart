@@ -44,13 +44,15 @@ class TopCategoriesChartCard extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 20),
-          SizedBox(
-            height: 165,
-            child: Stack(
-              alignment: Alignment.center,
-              children: [
-                PieChart(
-                  PieChartData(
+          RepaintBoundary(
+            child: SizedBox(
+              height: 165,
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  PieChart(
+                    duration: const Duration(milliseconds: 120),
+                    PieChartData(
                     centerSpaceRadius: 48,
                     sectionsSpace: 3,
                     startDegreeOffset: -90,
@@ -85,6 +87,7 @@ class TopCategoriesChartCard extends StatelessWidget {
                 ),
               ],
             ),
+          ),
           ),
           const SizedBox(height: 18),
           ...categories.map(

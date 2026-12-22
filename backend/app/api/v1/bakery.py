@@ -4,20 +4,22 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.api.deps import get_current_admin
 from app.db.session import get_db
 from app.models.admin_user import AdminUser
 from app.models.bakery import Order
 from app.models.conversation import Customer, MessageLog
+from app.models.custom_cake import CustomCakeRequest
 from app.services.catalogue_importer import import_catalogue
 from app.services.category_service import CategoryService
 from app.services.customer_service import CustomerService
 from app.services.inventory_service import InventoryService
 from app.services.order_service import OrderService
 from app.services.product_service import ProductService
-from app.services.template_service import TemplateService
+from app.services.supabase_storage import SupabaseStorageService
+from app.services.template_service import TemplateService, build_order_template_variables
 from app.utils.location import extract_delivery_label, extract_maps_url
 
 logger = logging.getLogger("bakebridge.bakery_api")
@@ -29,6 +31,7 @@ _STATUS_TEMPLATE_MAP: dict[str, str] = {
     "PREPARING": "order_preparing",
     "READY": "order_ready",
     "DISPATCHED": "order_dispatched",
+    "COMPLETED": "order_delivered",
     "CANCELLED": "order_cancelled",
 }
 
@@ -80,10 +83,32 @@ def _parse_message_log(log: MessageLog) -> dict:
     }
 
 
+async def _build_custom_cake_payload(
+    req: CustomCakeRequest | None,
+    storage: SupabaseStorageService,
+) -> dict | None:
+    if req is None:
+        return None
+    image_urls: list[str] = []
+    for img in (req.images or []):
+        signed = await storage.create_signed_url(img.storage_path)
+        if signed:
+            image_urls.append(signed)
+    return {
+        "request_code": req.request_code,
+        "flavour": req.flavour or "Custom Cake",
+        "weight": req.weight,
+        "notes": req.special_instructions or "",
+        "image_urls": image_urls,
+        "photo_captions": [],
+    }
+
+
 def _serialize_order(
     order: Order,
     customer: Customer | None,
     phone_logs: list[MessageLog] | None = None,
+    custom_cake: dict | None = None,
 ) -> dict:
     maps_url = extract_maps_url(order.delivery_address)
     place_label = extract_delivery_label(order.delivery_address) if order.delivery_address else None
@@ -118,6 +143,8 @@ def _serialize_order(
         "payment_status": order.payment_status,
         "order_status": order.order_status,
         "order_source": order.order_source,
+        "notes": custom_cake["notes"] if custom_cake else "",
+        "custom_cake": custom_cake,
         "created_at": _iso(order.created_at),
         "updated_at": _iso(order.updated_at),
         "items": [
@@ -137,7 +164,7 @@ def _serialize_order(
     }
 
 
-def _enrich_single_order(db: Session, order: Order) -> dict:
+async def _enrich_single_order(db: Session, order: Order) -> dict:
     customer = db.query(Customer).filter(Customer.id == order.customer_id).first()
     phone_logs: list[MessageLog] = []
     if customer and customer.whatsapp_number:
@@ -151,26 +178,49 @@ def _enrich_single_order(db: Session, order: Order) -> dict:
             .limit(100)
             .all()
         )
-    return _serialize_order(order, customer, phone_logs)
+    cc_req = (
+        db.query(CustomCakeRequest)
+        .options(joinedload(CustomCakeRequest.images))
+        .filter(CustomCakeRequest.main_backend_order_id == order.order_number)
+        .first()
+    )
+    custom_cake = await _build_custom_cake_payload(cc_req, SupabaseStorageService())
+    return _serialize_order(order, customer, phone_logs, custom_cake)
 
 
 async def _safe_send_order_template(
     db: Session,
     order: Order,
     template_name: str,
-    variables: list[str],
     fallback_text: str,
+    *,
+    reason: str | None = None,
+    note: str | None = None,
+    eta: str | None = None,
+    missing_info: str | None = None,
+    contact_phone: str | None = None,
 ) -> None:
     customer = db.query(Customer).filter(Customer.id == order.customer_id).first()
     if not customer or not customer.whatsapp_number:
         return
     try:
+        variables = build_order_template_variables(
+            order,
+            customer.name,
+            template_name,
+            reason=reason,
+            note=note,
+            eta=eta,
+            missing_info=missing_info,
+            contact_phone=contact_phone,
+        )
         tpl_service = TemplateService(db)
         await tpl_service.send_notification(
             whatsapp_number=customer.whatsapp_number,
             template_name=template_name,
             variables=variables,
             fallback_text=fallback_text,
+            force_template=True,
         )
     except Exception as exc:
         logger.warning(
@@ -483,7 +533,7 @@ def create_customer(payload: CustomerCreate, db: Session = Depends(get_db), _adm
 
 
 @router.get("/orders")
-def list_orders(db: Session = Depends(get_db), _admin: AdminUser = Depends(get_current_admin)):
+async def list_orders(db: Session = Depends(get_db), _admin: AdminUser = Depends(get_current_admin)):
     orders = OrderService(db).list_orders()
     if not orders:
         return []
@@ -504,16 +554,31 @@ def list_orders(db: Session = Depends(get_db), _admin: AdminUser = Depends(get_c
         for log in logs:
             logs_by_phone.setdefault(log.whatsapp_number, []).append(log)
 
-    return [
-        _serialize_order(o, cust_map.get(o.customer_id), logs_by_phone.get(cust_map[o.customer_id].whatsapp_number, []) if o.customer_id in cust_map else [])
-        for o in orders
-    ]
+    order_numbers = [o.order_number for o in orders]
+    cc_requests = (
+        db.query(CustomCakeRequest)
+        .options(joinedload(CustomCakeRequest.images))
+        .filter(CustomCakeRequest.main_backend_order_id.in_(order_numbers))
+        .all()
+    )
+    cc_map: dict[str, CustomCakeRequest] = {
+        r.main_backend_order_id: r for r in cc_requests if r.main_backend_order_id
+    }
+    storage = SupabaseStorageService()
+
+    result = []
+    for o in orders:
+        custom_cake = await _build_custom_cake_payload(cc_map.get(o.order_number), storage)
+        cust = cust_map.get(o.customer_id)
+        logs = logs_by_phone.get(cust.whatsapp_number, []) if cust else []
+        result.append(_serialize_order(o, cust, logs, custom_cake))
+    return result
 
 
 @router.get("/orders/{order_ref}")
-def get_order(order_ref: str, db: Session = Depends(get_db), _admin: AdminUser = Depends(get_current_admin)):
+async def get_order(order_ref: str, db: Session = Depends(get_db), _admin: AdminUser = Depends(get_current_admin)):
     order = _resolve_order_or_404(db, order_ref)
-    return _enrich_single_order(db, order)
+    return await _enrich_single_order(db, order)
 
 
 @router.post("/orders")
@@ -554,10 +619,10 @@ async def update_order_status(
             db,
             order,
             tpl_name,
-            [order.order_number, order.order_status],
             fallback,
+            reason=payload.reason,
         )
-    return _enrich_single_order(db, order)
+    return await _enrich_single_order(db, order)
 
 
 @router.patch("/orders/{order_id}/payment")
@@ -579,27 +644,27 @@ async def update_order_payment(
             db,
             order,
             "payment_received",
-            [order.order_number, f"{float(order.final_total):.2f}"],
             f"Payment received for BakeBridge order {order.order_number} (₹{float(order.final_total):.2f}). Thank you!{note_suffix}",
+            note=payload.note,
         )
     elif order.payment_status == "REFUNDED":
         await _safe_send_order_template(
             db,
             order,
             "refund_processed",
-            [order.order_number, f"{float(order.final_total):.2f}"],
             f"Refund processed for BakeBridge order {order.order_number} (₹{float(order.final_total):.2f}).{note_suffix}",
+            note=payload.note,
         )
     elif payload.send_reminder or order.payment_status == "PAYMENT_PENDING":
         await _safe_send_order_template(
             db,
             order,
             "payment_pending",
-            [order.order_number, f"{float(order.final_total):.2f}"],
             f"Payment reminder for BakeBridge order {order.order_number}: ₹{float(order.final_total):.2f} is pending.{note_suffix}",
+            note=payload.note,
         )
 
-    return _enrich_single_order(db, order)
+    return await _enrich_single_order(db, order)
 
 
 @router.post("/orders/{order_id}/modify")
@@ -631,10 +696,10 @@ async def modify_order(
         db,
         order,
         "order_modified",
-        [order.order_number, f"{float(order.final_total):.2f}"],
         fallback,
+        note=payload.note,
     )
-    return _enrich_single_order(db, order)
+    return await _enrich_single_order(db, order)
 
 
 @router.post("/orders/{order_id}/reschedule")
@@ -654,10 +719,9 @@ async def reschedule_order(
         db,
         order,
         "order_rescheduled",
-        [order.order_number, order.requested_datetime or ""],
         f"Your BakeBridge order {order.order_number} has been rescheduled to {order.requested_datetime}.",
     )
-    return _enrich_single_order(db, order)
+    return await _enrich_single_order(db, order)
 
 
 @router.post("/orders/{order_id}/pickup-reminder")
@@ -672,10 +736,9 @@ async def send_pickup_reminder(
         db,
         order,
         "pickup_reminder",
-        [order.order_number, when],
         f"Reminder: Your BakeBridge order {order.order_number} is ready for pickup ({when}).",
     )
-    return _enrich_single_order(db, order)
+    return await _enrich_single_order(db, order)
 
 
 @router.post("/orders/{order_id}/cancel")
@@ -694,10 +757,9 @@ async def cancel_order(
         db,
         order,
         "order_cancelled",
-        [order.order_number, order.order_status],
         f"Your BakeBridge order {order.order_number} has been cancelled.",
     )
-    return _enrich_single_order(db, order)
+    return await _enrich_single_order(db, order)
 
 
 @router.get("/inventory")

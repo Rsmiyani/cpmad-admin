@@ -94,25 +94,35 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       ),
       GoRoute(
         path: '/dashboard',
-        builder: (context, state) => const DashboardPage(),
+        pageBuilder: (context, state) => const NoTransitionPage(
+          child: DashboardPage(),
+        ),
       ),
       GoRoute(
         path: '/orders',
-        builder: (context, state) => const OrdersPage(),
+        pageBuilder: (context, state) => const NoTransitionPage(
+          child: OrdersPage(),
+        ),
       ),
       GoRoute(
         path: '/orders/:orderNumber',
-        builder: (context, state) => OrderDetailPage(
-          orderNumber: state.pathParameters['orderNumber'] ?? '',
+        pageBuilder: (context, state) => NoTransitionPage(
+          child: OrderDetailPage(
+            orderNumber: state.pathParameters['orderNumber'] ?? '',
+          ),
         ),
       ),
       GoRoute(
         path: '/customers',
-        builder: (context, state) => const CustomersPage(),
+        pageBuilder: (context, state) => const NoTransitionPage(
+          child: CustomersPage(),
+        ),
       ),
       GoRoute(
         path: '/inquiries',
-        builder: (context, state) => const InquiriesPage(),
+        pageBuilder: (context, state) => const NoTransitionPage(
+          child: InquiriesPage(),
+        ),
       ),
     ],
     errorBuilder: (context, state) {

@@ -144,6 +144,14 @@ void main() {
     expect(find.text('Custom Cake Reference (BB-CUSTOM-2A6137)'), findsOneWidget);
     expect(find.text('Flavour: Red Velvet'), findsOneWidget);
     expect(find.byType(Image), findsWidgets);
+
+    // Tap thumbnail to open zoomable lightbox preview dialog
+    await tester.tap(find.byKey(const Key('order_custom_asset_0')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('image_preview_close')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('image_preview_close')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('image_preview_close')), findsNothing);
   });
 
   testWidgets('Orders page renders cleanly on mobile viewport without overflow',

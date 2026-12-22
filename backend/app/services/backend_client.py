@@ -116,7 +116,14 @@ class MainBackendClient:
             items=items,
             fulfilment_type=order_payload.get("fulfilment_type") or "pickup",
             delivery_address=order_payload.get("fulfilment_details") if order_payload.get("fulfilment_type") == "delivery" else None,
-            requested_datetime=order_payload.get("fulfilment_details") if order_payload.get("fulfilment_type") != "delivery" else None,
+            requested_datetime=(
+                order_payload.get("requested_datetime")
+                or (
+                    order_payload.get("fulfilment_details")
+                    if order_payload.get("fulfilment_type") != "delivery"
+                    else None
+                )
+            ),
             customer_name=order_payload.get("customer_name"),
             order_source="whatsapp",
             idempotency_key=order_payload.get("idempotency_key"),

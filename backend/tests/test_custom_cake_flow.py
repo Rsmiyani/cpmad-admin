@@ -205,7 +205,7 @@ def test_custom_cake_full_in_chat_delivery_pin_flow_and_quotation(cc_client, mon
     assert db.query(Conversation).filter_by(whatsapp_number=phone).first().state == "CUSTOM_CAKE_FULFILMENT_DETAILS"
     db.close()
 
-    # Native WhatsApp location pin -> shows summary with Submit Request / Cancel
+    # Native WhatsApp location pin -> asks delivery time (>= 2 hrs) -> summary with Submit Request / Cancel
     assert _wa_event(
         cc_client,
         phone,
@@ -220,10 +220,27 @@ def test_custom_cake_full_in_chat_delivery_pin_flow_and_quotation(cc_client, mon
             },
         },
     ).status_code == 200
+    assert _wa_event(
+        cc_client,
+        phone,
+        "wamid.cc_pin_soon",
+        {"type": "text", "text": {"body": "asap"}},
+    ).status_code == 200
+    db = get_session_factory()()
+    assert db.query(Conversation).filter_by(whatsapp_number=phone).first().state == "CUSTOM_CAKE_DELIVERY_TIME"
+    db.close()
+
+    assert _wa_event(
+        cc_client,
+        phone,
+        "wamid.cc_pin_time",
+        {"type": "text", "text": {"body": "Tomorrow 6 PM"}},
+    ).status_code == 200
     summary_out = _last_outbound(phone).payload_json
     assert "cc_submit" in summary_out
     assert "1.5 KG" in summary_out
     assert "Red Velvet" in summary_out
+    assert "Tomorrow, 6 PM" in summary_out
     assert "https://www.google.com/maps?q=23.0301,72.5802" in summary_out
 
     # Submit request -> QUOTE_PENDING saved with both images + caption + notes + maps link
@@ -407,6 +424,12 @@ def test_custom_cake_long_notes_and_maps_link_fallback(cc_client):
         phone,
         "wamid.l8",
         {"type": "text", "text": {"body": "Drop here: https://maps.app.goo.gl/custom123"}},
+    ).status_code == 200
+    assert _wa_event(
+        cc_client,
+        phone,
+        "wamid.l8_time",
+        {"type": "text", "text": {"body": "Tomorrow 7 PM"}},
     ).status_code == 200
 
     summary_payload = json.loads(_last_outbound(phone).payload_json)

@@ -25,9 +25,27 @@ class InquiriesController
     state = const AsyncValue.loading();
     try {
       final data = await _repository.fetchInquiries();
+      if (!mounted) return;
       state = AsyncValue.data(data);
     } catch (err, st) {
+      if (!mounted) return;
       state = AsyncValue.error(err, st);
+    }
+  }
+
+  /// Fetches fresh inquiries in the background so newly accepted custom cake
+  /// quotes and support messages stay up to date when switching tabs.
+  Future<void> refreshSilently() async {
+    if (!state.hasValue) {
+      await loadInquiries();
+      return;
+    }
+    try {
+      final data = await _repository.fetchInquiries();
+      if (!mounted) return;
+      state = AsyncValue.data(data);
+    } catch (_) {
+      // Keep existing inquiries on transient background refresh error.
     }
   }
 

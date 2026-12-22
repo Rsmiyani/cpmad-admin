@@ -5,6 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'package:bakebridge_admin/core/theme/app_theme.dart';
 import 'package:bakebridge_admin/features/admin_shell/presentation/widgets/admin_portal_shell.dart';
+import 'package:bakebridge_admin/features/admin_shell/presentation/widgets/image_preview_dialog.dart';
 import 'package:bakebridge_admin/features/dashboard/data/dashboard_overview_repository.dart';
 import 'package:bakebridge_admin/features/inquiries/data/models/inquiry_record.dart';
 import 'package:bakebridge_admin/features/inquiries/presentation/providers/inquiries_provider.dart';
@@ -24,6 +25,11 @@ class _InquiriesPageState extends ConsumerState<InquiriesPage> {
   void initState() {
     super.initState();
     _searchCtrl.text = ref.read(inquiriesFilterProvider).searchQuery;
+    Future.microtask(() {
+      if (mounted) {
+        ref.read(inquiriesControllerProvider.notifier).refreshSilently();
+      }
+    });
   }
 
   @override
@@ -1185,6 +1191,19 @@ class _InquiryDetailSheetState extends State<_InquiryDetailSheet> {
   late final TextEditingController _summaryCtrl;
   late final TextEditingController _noteCtrl;
   bool _resumeBot = true;
+  bool _isSubmitting = false;
+
+  Future<void> _runAction(Future<void> Function() action) async {
+    if (_isSubmitting) return;
+    setState(() => _isSubmitting = true);
+    try {
+      await action();
+    } finally {
+      if (mounted) {
+        setState(() => _isSubmitting = false);
+      }
+    }
+  }
 
   @override
   void initState() {
@@ -1309,57 +1328,54 @@ class _InquiryDetailSheetState extends State<_InquiryDetailSheet> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (inquiry.totalPhotoCount > 0) ...[
-          Text(
-            'Reference Photos (${inquiry.totalPhotoCount})',
-            style: textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Reference Photos (${inquiry.totalPhotoCount})',
+                  style: textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800),
+                ),
+              ),
+              Text(
+                'Tap photo to enlarge',
+                style: textTheme.labelSmall?.copyWith(
+                  color: BakeBridgeColors.textMuted,
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: 10),
           Wrap(
             spacing: 12,
             runSpacing: 12,
             children: [
-              ...inquiry.imageUrls.map(
-                (url) => ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
-                  child: Image.network(
-                    url,
-                    width: 140,
-                    height: 106,
-                    fit: BoxFit.cover,
-                    errorBuilder: (_, _, _) => Container(
-                      width: 140,
-                      height: 106,
-                      color: BakeBridgeColors.background,
-                      alignment: Alignment.center,
-                      child: const Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.broken_image_outlined,
-                            color: BakeBridgeColors.textSubtle,
-                          ),
-                          SizedBox(height: 4),
-                          Text(
-                            'Unavailable',
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: BakeBridgeColors.textMuted,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+              ...List.generate(
+                inquiry.imageUrls.length,
+                (i) => ClickableCakeThumbnail(
+                  key: Key('inquiry_photo_url_$i'),
+                  imageUrl: inquiry.imageUrls[i],
+                  onTap: () => showImagePreviewDialog(
+                    context,
+                    imageUrls: inquiry.imageUrls,
+                    imageAssets: inquiry.imageAssets,
+                    initialIndex: i,
+                    title: 'Inquiry ${inquiry.requestCode}',
+                    captions: inquiry.photoCaptions,
                   ),
                 ),
               ),
-              ...inquiry.imageAssets.map(
-                (asset) => ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
-                  child: Image.asset(
-                    asset,
-                    width: 140,
-                    height: 106,
-                    fit: BoxFit.cover,
+              ...List.generate(
+                inquiry.imageAssets.length,
+                (i) => ClickableCakeThumbnail(
+                  key: Key('inquiry_photo_asset_$i'),
+                  imageAsset: inquiry.imageAssets[i],
+                  onTap: () => showImagePreviewDialog(
+                    context,
+                    imageUrls: inquiry.imageUrls,
+                    imageAssets: inquiry.imageAssets,
+                    initialIndex: inquiry.imageUrls.length + i,
+                    title: 'Inquiry ${inquiry.requestCode}',
+                    captions: inquiry.photoCaptions,
                   ),
                 ),
               ),
@@ -1495,15 +1511,28 @@ class _InquiryDetailSheetState extends State<_InquiryDetailSheet> {
             children: [
               ElevatedButton.icon(
                 key: const Key('send_quotation_button'),
-                onPressed: () {
-                  if (!_quoteFormKey.currentState!.validate()) return;
-                  widget.onSendQuote(
-                    double.parse(_priceCtrl.text.trim()),
-                    _summaryCtrl.text,
-                  );
-                },
-                icon: const Icon(Icons.send_rounded, size: 17),
-                label: const Text('Send Quotation'),
+                onPressed: _isSubmitting
+                    ? null
+                    : () {
+                        if (!_quoteFormKey.currentState!.validate()) return;
+                        _runAction(
+                          () => widget.onSendQuote(
+                            double.parse(_priceCtrl.text.trim()),
+                            _summaryCtrl.text,
+                          ),
+                        );
+                      },
+                icon: _isSubmitting
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Icon(Icons.send_rounded, size: 17),
+                label: Text(_isSubmitting ? 'Sending...' : 'Send Quotation'),
                 style: ElevatedButton.styleFrom(
                   minimumSize: const Size(0, 44),
                   padding: const EdgeInsets.symmetric(horizontal: 20),
@@ -1511,7 +1540,9 @@ class _InquiryDetailSheetState extends State<_InquiryDetailSheet> {
               ),
               OutlinedButton.icon(
                 key: const Key('decline_inquiry_button'),
-                onPressed: () => widget.onDecline(_noteCtrl.text),
+                onPressed: _isSubmitting
+                    ? null
+                    : () => _runAction(() => widget.onDecline(_noteCtrl.text)),
                 icon: const Icon(Icons.cancel_outlined, size: 17),
                 label: const Text('Decline / Cannot Fulfill'),
                 style: OutlinedButton.styleFrom(
@@ -1604,7 +1635,11 @@ class _InquiryDetailSheetState extends State<_InquiryDetailSheet> {
             if (isOpen)
               ElevatedButton.icon(
                 key: const Key('mark_support_resolved_button'),
-                onPressed: () => widget.onResolve(_resumeBot, _noteCtrl.text),
+                onPressed: _isSubmitting
+                    ? null
+                    : () => _runAction(
+                          () => widget.onResolve(_resumeBot, _noteCtrl.text),
+                        ),
                 icon: const Icon(Icons.check_circle_outline_rounded, size: 17),
                 label: const Text('Mark Resolved'),
                 style: ElevatedButton.styleFrom(

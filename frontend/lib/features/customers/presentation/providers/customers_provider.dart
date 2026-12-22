@@ -22,9 +22,25 @@ class CustomersController
     state = const AsyncValue.loading();
     try {
       final customers = await _repository.fetchCustomers();
+      if (!mounted) return;
       state = AsyncValue.data(customers);
     } catch (err, st) {
+      if (!mounted) return;
       state = AsyncValue.error(err, st);
+    }
+  }
+
+  Future<void> refreshSilently() async {
+    if (!state.hasValue) {
+      await loadCustomers();
+      return;
+    }
+    try {
+      final customers = await _repository.fetchCustomers();
+      if (!mounted) return;
+      state = AsyncValue.data(customers);
+    } catch (_) {
+      // Keep existing customers on transient background refresh error.
     }
   }
 }

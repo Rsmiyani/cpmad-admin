@@ -7,10 +7,11 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings, get_settings
 from app.core.whatsapp_security import require_internal_api_key, verify_webhook_signature
 from app.db.session import get_db
-from app.models.conversation import Conversation
+from app.models.bakery import Order
+from app.models.conversation import Conversation, Customer
 from app.models.custom_cake import CustomCakeRequest
 from app.services.message_processor import MessageProcessor
-from app.services.template_service import TemplateService
+from app.services.template_service import TemplateService, build_order_template_variables
 from app.services.whatsapp_client import WhatsAppClient
 
 router = APIRouter(prefix="/whatsapp", tags=["WhatsApp"])
@@ -67,18 +68,36 @@ class QuotationCreatedPayload(BaseModel):
 async def notify_order_status_changed(payload: OrderStatusChangedPayload, db: Session = Depends(get_db)):
     tpl_service = TemplateService(db)
     template_map = {
+        "CONFIRMED": "order_confirmation",
         "PREPARING": "order_preparing",
         "READY": "order_ready",
         "DISPATCHED": "order_dispatched",
+        "COMPLETED": "order_delivered",
         "CANCELLED": "order_cancelled",
     }
     tpl_name = template_map.get(payload.new_status.upper(), "order_confirmation")
+    order = db.query(Order).filter(Order.order_number == payload.order_id.strip().upper()).first()
+    customer = db.query(Customer).filter(Customer.whatsapp_number == payload.whatsapp_number).first()
+    if order:
+        variables = build_order_template_variables(order, customer.name if customer else None, tpl_name)
+    else:
+        cust_name = (customer.name if customer and customer.name else "Customer")
+        fallback_vars = {
+            "order_preparing": [cust_name, payload.order_id],
+            "order_cancelled": [cust_name, payload.order_id],
+            "order_ready": [cust_name, payload.order_id, "Today"],
+            "order_dispatched": [cust_name, payload.order_id, "Shortly"],
+            "order_delivered": [cust_name, payload.order_id, "Today"],
+            "order_confirmation": [cust_name, payload.order_id, "0", "As scheduled"],
+        }
+        variables = fallback_vars[tpl_name]
     fallback = f"Update on your BakeBridge order {payload.order_id}: Status is now {payload.new_status}."
     await tpl_service.send_notification(
         whatsapp_number=payload.whatsapp_number,
         template_name=tpl_name,
-        variables=[payload.order_id, payload.new_status],
+        variables=variables,
         fallback_text=fallback,
+        force_template=True,
     )
     return {"status": "notified"}
 

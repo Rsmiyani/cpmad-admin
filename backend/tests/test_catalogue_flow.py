@@ -296,7 +296,7 @@ def test_main_menu_hides_browse_products_and_delivery_uses_location(cat_client, 
     assert db.query(Conversation).filter_by(whatsapp_number=phone).first().state == "COLLECT_CUSTOMER_DETAILS"
     db.close()
 
-    # Share native location pin -> stores Google Maps URL in orders.delivery_address
+    # Share native location pin -> asks for delivery time (>= 2 hours prep lead time)
     assert _wa_event(
         cat_client,
         phone,
@@ -311,6 +311,12 @@ def test_main_menu_hides_browse_products_and_delivery_uses_location(cat_client, 
             },
         },
     ).status_code == 200
+    assert _wa_event(cat_client, phone, "wamid.loc6_soon", {"type": "text", "text": {"body": "in 30 min"}}).status_code == 200
+    db = get_session_factory()()
+    assert db.query(Conversation).filter_by(whatsapp_number=phone).first().state == "COLLECT_DELIVERY_TIME"
+    db.close()
+
+    assert _wa_event(cat_client, phone, "wamid.loc6_time", {"type": "text", "text": {"body": "Tomorrow 6 PM"}}).status_code == 200
     assert _wa_event(
         cat_client, phone, "wamid.loc7", {"type": "interactive", "interactive": {"type": "button_reply", "button_reply": {"id": "confirm_order"}}}
     ).status_code == 200
@@ -319,6 +325,7 @@ def test_main_menu_hides_browse_products_and_delivery_uses_location(cat_client, 
     order = db.query(Order).filter_by(idempotency_key=f"wa:{phone}:wamid.loc7").first()
     assert order is not None
     assert order.fulfilment_type == "delivery"
+    assert order.requested_datetime == "Tomorrow, 6 PM"
     assert "https://www.google.com/maps?q=23.0225,72.5714" in order.delivery_address
     assert "Navrangpura Home" in order.delivery_address
     db.close()
@@ -332,6 +339,9 @@ def test_main_menu_hides_browse_products_and_delivery_uses_location(cat_client, 
     ).status_code == 200
     assert _wa_event(
         cat_client, phone2, "wamid.gl4", {"type": "text", "text": {"body": "Here is my pin https://maps.app.goo.gl/xyz123"}}
+    ).status_code == 200
+    assert _wa_event(
+        cat_client, phone2, "wamid.gl4_time", {"type": "text", "text": {"body": "Tomorrow 5 PM"}}
     ).status_code == 200
     assert _wa_event(
         cat_client, phone2, "wamid.gl5", {"type": "interactive", "interactive": {"type": "button_reply", "button_reply": {"id": "confirm_order"}}}

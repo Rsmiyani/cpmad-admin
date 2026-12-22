@@ -65,6 +65,7 @@ class AlertsAndScheduleCard extends StatelessWidget {
             (day) => Padding(
               padding: const EdgeInsets.only(bottom: 10),
               child: Container(
+                width: double.infinity,
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
                   color: BakeBridgeColors.background,

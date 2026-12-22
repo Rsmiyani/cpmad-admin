@@ -112,10 +112,12 @@ class OrdersOverTimeChartCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 24),
-          SizedBox(
-            height: 240,
-            child: LineChart(
-              LineChartData(
+          RepaintBoundary(
+            child: SizedBox(
+              height: 240,
+              child: LineChart(
+                duration: const Duration(milliseconds: 120),
+                LineChartData(
                 minY: 0,
                 maxY: chartMaxY,
                 gridData: FlGridData(
@@ -231,6 +233,7 @@ class OrdersOverTimeChartCard extends StatelessWidget {
                   ),
                 ],
               ),
+            ),
             ),
           ),
         ],

@@ -23,6 +23,11 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
   void initState() {
     super.initState();
     _searchCtrl.text = ref.read(ordersFilterProvider).searchQuery;
+    Future.microtask(() {
+      if (mounted) {
+        ref.read(ordersControllerProvider.notifier).refreshSilently();
+      }
+    });
   }
 
   @override

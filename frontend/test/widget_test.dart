@@ -362,7 +362,7 @@ void main() {
     expect(find.text('Admin Dashboard'), findsOneWidget);
     expect(find.text('Pending Confirmations'), findsWidgets);
     expect(find.text('Orders Over Time'), findsOneWidget);
-    expect(find.text('Top Cake Categories'), findsOneWidget);
+    expect(find.text('Top Cake Categories'), findsNothing);
     expect(find.text('Revenue This Month'), findsOneWidget);
     expect(find.text('Quick Alerts'), findsOneWidget);
     expect(find.text('Recent Orders'), findsOneWidget);

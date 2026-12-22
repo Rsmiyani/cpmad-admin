@@ -11,7 +11,6 @@ import 'package:bakebridge_admin/features/dashboard/presentation/widgets/orders_
 import 'package:bakebridge_admin/features/dashboard/presentation/widgets/overview_kpi_grid.dart';
 import 'package:bakebridge_admin/features/dashboard/presentation/widgets/pending_confirmations_card.dart';
 import 'package:bakebridge_admin/features/dashboard/presentation/widgets/recent_orders_card.dart';
-import 'package:bakebridge_admin/features/dashboard/presentation/widgets/top_categories_chart_card.dart';
 
 class DashboardPage extends ConsumerWidget {
   const DashboardPage({super.key});
@@ -44,6 +43,8 @@ class DashboardPage extends ConsumerWidget {
         ),
       ],
       body: overviewAsync.when(
+        skipLoadingOnReload: true,
+        skipLoadingOnRefresh: true,
         loading: () => const Center(
           child: CircularProgressIndicator(color: BakeBridgeColors.primary),
         ),
@@ -71,103 +72,94 @@ class DashboardPage extends ConsumerWidget {
             ),
           ),
         ),
-        data: (data) => SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 1240),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  // 1. KPI Summary Cards
-                  OverviewKpiGrid(data: data),
-                  const SizedBox(height: 20),
+        data: (data) => Column(
+          children: [
+            if (overviewAsync.isRefreshing || overviewAsync.isReloading)
+              const LinearProgressIndicator(
+                minHeight: 2.5,
+                color: BakeBridgeColors.primary,
+                backgroundColor: BakeBridgeColors.primarySoft,
+              ),
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(24),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 1240),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        // 1. KPI Summary Cards
+                        OverviewKpiGrid(data: data),
+                        const SizedBox(height: 20),
 
-                  // 2. Charts Row (Orders Over Time + Top Cake Categories)
-                  LayoutBuilder(
-                    builder: (context, rowConstraints) {
-                      final wide = rowConstraints.maxWidth >= 900;
-                      final ordersChart = OrdersOverTimeChartCard(
-                        points: data.ordersSeries,
-                        selectedRange: selectedRange,
-                        onRangeChanged: (range) {
-                          ref.read(dashboardTimeRangeProvider.notifier).state =
-                              range;
-                        },
-                      );
-                      final categoriesChart = TopCategoriesChartCard(
-                        categories: data.topCategories,
-                      );
+                        // 2. Orders Over Time + Quick Alerts & 2-Day Schedule
+                        LayoutBuilder(
+                          builder: (context, rowConstraints) {
+                            final wide = rowConstraints.maxWidth >= 900;
+                            final ordersChart = OrdersOverTimeChartCard(
+                              points: data.ordersSeries,
+                              selectedRange: selectedRange,
+                              onRangeChanged: (range) {
+                                ref
+                                    .read(dashboardTimeRangeProvider.notifier)
+                                    .state = range;
+                              },
+                            );
+                            final alertsCard = AlertsAndScheduleCard(
+                              alerts: data.quickAlerts,
+                              schedule: data.upcomingSchedule,
+                            );
 
-                      if (wide) {
-                        return Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(flex: 65, child: ordersChart),
-                            const SizedBox(width: 20),
-                            Expanded(flex: 35, child: categoriesChart),
-                          ],
-                        );
-                      }
-                      return Column(
-                        children: [
-                          ordersChart,
-                          const SizedBox(height: 20),
-                          categoriesChart,
-                        ],
-                      );
-                    },
+                            if (wide) {
+                              return IntrinsicHeight(
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [
+                                    Expanded(flex: 65, child: ordersChart),
+                                    const SizedBox(width: 20),
+                                    Expanded(flex: 35, child: alertsCard),
+                                  ],
+                                ),
+                              );
+                            }
+                            return Column(
+                              children: [
+                                ordersChart,
+                                const SizedBox(height: 20),
+                                alertsCard,
+                              ],
+                            );
+                          },
+                        ),
+                        const SizedBox(height: 20),
+
+                        // 3. Pending Confirmations (full width)
+                        PendingConfirmationsCard(
+                          orders: data.pendingOrders,
+                          totalPendingCount: data.pendingConfirmationsCount,
+                          onActionTap: (msg) => showAdminNotice(context, msg),
+                          onViewAll: () => context.go('/orders'),
+                          onOpenOrder: (orderId) =>
+                              context.go('/orders/$orderId'),
+                        ),
+                        const SizedBox(height: 20),
+
+                        // 4. Recent Orders Table / Mobile Cards
+                        RecentOrdersCard(
+                          orders: data.recentOrders,
+                          onOrderTap: (msg) => showAdminNotice(context, msg),
+                          onViewAll: () => context.go('/orders'),
+                          onOpenOrder: (orderId) =>
+                              context.go('/orders/$orderId'),
+                        ),
+                      ],
+                    ),
                   ),
-                  const SizedBox(height: 20),
-
-                  // 3. Pending Confirmations + Quick Alerts & 2-Day Schedule
-                  LayoutBuilder(
-                    builder: (context, rowConstraints) {
-                      final wide = rowConstraints.maxWidth >= 900;
-                      final pendingCard = PendingConfirmationsCard(
-                        orders: data.pendingOrders,
-                        totalPendingCount: data.pendingConfirmationsCount,
-                        onActionTap: (msg) => showAdminNotice(context, msg),
-                        onViewAll: () => context.go('/orders'),
-                        onOpenOrder: (orderId) => context.go('/orders/$orderId'),
-                      );
-                      final alertsCard = AlertsAndScheduleCard(
-                        alerts: data.quickAlerts,
-                        schedule: data.upcomingSchedule,
-                      );
-
-                      if (wide) {
-                        return Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(flex: 62, child: pendingCard),
-                            const SizedBox(width: 20),
-                            Expanded(flex: 38, child: alertsCard),
-                          ],
-                        );
-                      }
-                      return Column(
-                        children: [
-                          pendingCard,
-                          const SizedBox(height: 20),
-                          alertsCard,
-                        ],
-                      );
-                    },
-                  ),
-                  const SizedBox(height: 20),
-
-                  // 4. Recent Orders Table / Mobile Cards
-                  RecentOrdersCard(
-                    orders: data.recentOrders,
-                    onOrderTap: (msg) => showAdminNotice(context, msg),
-                    onViewAll: () => context.go('/orders'),
-                    onOpenOrder: (orderId) => context.go('/orders/$orderId'),
-                  ),
-                ],
+                ),
               ),
             ),
-          ),
+          ],
         ),
       ),
     );

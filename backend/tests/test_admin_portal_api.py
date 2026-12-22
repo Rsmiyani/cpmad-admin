@@ -112,24 +112,98 @@ def ctx():
     engine.dispose()
 
 
-def test_template_registry_contains_exact_12_approved_templates():
-    expected = {
-        "order_received",
-        "order_confirmation",
-        "payment_pending",
-        "payment_received",
-        "order_preparing",
-        "order_ready",
-        "pickup_reminder",
-        "order_dispatched",
-        "order_modified",
-        "order_rescheduled",
-        "order_cancelled",
-        "refund_processed",
+def test_template_registry_contains_exact_17_approved_templates():
+    expected_counts = {
+        "order_received": 3,
+        "order_confirmation": 4,
+        "payment_pending": 3,
+        "payment_received": 3,
+        "order_preparing": 2,
+        "order_ready": 3,
+        "pickup_reminder": 4,
+        "order_dispatched": 3,
+        "order_delivered": 3,
+        "order_modified": 4,
+        "order_rescheduled": 4,
+        "order_cancelled": 2,
+        "refund_processed": 4,
+        "cake_design_approval": 4,
+        "order_delay_notice": 4,
+        "address_clarification": 4,
+        "delivery_attempt_failed": 4,
     }
-    assert set(TEMPLATE_REGISTRY.keys()) == expected
-    assert "order_delivered" not in TEMPLATE_REGISTRY
-    assert all(meta["approved"] is True for meta in TEMPLATE_REGISTRY.values())
+    assert set(TEMPLATE_REGISTRY.keys()) == set(expected_counts.keys())
+    for name, count in expected_counts.items():
+        meta = TEMPLATE_REGISTRY[name]
+        assert meta["approved"] is True
+        assert meta["language"] == "en"
+        assert meta["param_count"] == count
+
+
+@pytest.mark.asyncio
+async def test_always_sends_approved_template_with_exact_params(ctx):
+    import json
+    from app.models.conversation import MessageLog
+    from app.services.template_service import TemplateService, build_order_template_variables
+
+    _, SessionLocal, _ = ctx
+    db = SessionLocal()
+    try:
+        cust = Customer(
+            whatsapp_number="919000111222",
+            name="Riya\nPatel",
+            last_incoming_message_at=datetime.now(timezone.utc),  # inside 24h window!
+        )
+        db.add(cust)
+        db.flush()
+        order = Order(
+            order_number="BB-TPL-01",
+            customer_id=cust.id,
+            total_quantity=1,
+            subtotal=700,
+            final_total=700,
+            fulfilment_type="pickup",
+            requested_datetime="25 Dec, 5 PM",
+            order_status="PENDING",
+            payment_status="PAYMENT_PENDING",
+        )
+        db.add(order)
+        db.commit()
+
+        vars_confirm = build_order_template_variables(order, cust.name, "order_confirmation")
+        assert vars_confirm == ["Riya Patel", "BB-TPL-01", "700", "25 Dec, 5 PM"]
+
+        tpl_svc = TemplateService(db)
+        await tpl_svc.send_notification(
+            whatsapp_number=cust.whatsapp_number,
+            template_name="order_confirmation",
+            variables=vars_confirm,
+            fallback_text="ignored when force_template=True",
+        )
+        log = (
+            db.query(MessageLog)
+            .filter_by(whatsapp_number=cust.whatsapp_number, direction="outbound")
+            .order_by(MessageLog.id.desc())
+            .first()
+        )
+        assert log is not None
+        assert log.message_type == "template"
+        payload = json.loads(log.payload_json)
+        assert payload["template"]["name"] == "order_confirmation"
+        assert payload["template"]["language"]["code"] == "en"
+        sent_params = [p["text"] for p in payload["template"]["components"][0]["parameters"]]
+        assert sent_params == ["Riya Patel", "BB-TPL-01", "700", "25 Dec, 5 PM"]
+
+        # Mismatched parameter count must raise immediately instead of sending broken Meta payload
+        with pytest.raises(ValueError, match="expects 4 parameter"):
+            await tpl_svc.send_notification(
+                whatsapp_number=cust.whatsapp_number,
+                template_name="order_confirmation",
+                variables=["only", "two"],
+                fallback_text="nope",
+            )
+    finally:
+        db.close()
 
 
 @pytest.mark.asyncio

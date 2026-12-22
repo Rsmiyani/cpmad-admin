@@ -83,6 +83,14 @@ void main() {
     expect(find.text('Reference Photos (2)'), findsOneWidget);
     expect(find.byType(Image), findsWidgets);
 
+    // Tap thumbnail to open zoomable lightbox preview dialog
+    await tester.tap(find.byKey(const Key('inquiry_photo_asset_0')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('image_preview_close')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('image_preview_close')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('image_preview_close')), findsNothing);
+
     await tester.enterText(
       find.byKey(const Key('inquiry_quote_price_field')),
       '2400',

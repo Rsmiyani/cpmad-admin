@@ -26,6 +26,11 @@ class _CustomersPageState extends ConsumerState<CustomersPage> {
   void initState() {
     super.initState();
     _searchCtrl.text = ref.read(customersSearchProvider);
+    Future.microtask(() {
+      if (mounted) {
+        ref.read(customersControllerProvider.notifier).refreshSilently();
+      }
+    });
   }
 
   @override

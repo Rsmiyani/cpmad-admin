@@ -11,6 +11,7 @@ from app.services.media_service import MediaService
 from app.services.supabase_storage import SupabaseStorageService
 from app.services.whatsapp_client import WhatsAppClient
 from app.utils.pricing import format_weight_label, normalize_cake_code
+from app.utils.scheduling import format_slot_label, get_earliest_order_time, validate_order_datetime
 from app.utils.validators import validate_image_bytes, validate_positive_quantity
 
 
@@ -315,9 +316,13 @@ class ConversationFlow:
                 context["fulfilment_type"] = fulfilment
                 self._set_state(conv, "COLLECT_CUSTOMER_DETAILS", context)
                 if fulfilment == "pickup":
+                    earliest = format_slot_label(get_earliest_order_time())
                     await self.wa.send_text(
                         phone,
-                        "Please enter your preferred pickup date and time (e.g., Tomorrow 5 PM):",
+                        "Please enter your preferred pickup date and time.\n"
+                        "_(At least *2 hours* prep time needed · Hours: *9:00 AM – 10:00 PM* · Earliest: *{earliest}*, e.g. *Tomorrow 5 PM*.)_".format(
+                            earliest=earliest
+                        ),
                     )
                 else:
                     await self.wa.send_location_request(
@@ -328,7 +333,6 @@ class ConversationFlow:
 
         if conv.state == "COLLECT_CUSTOMER_DETAILS":
             fulfilment = context.get("fulfilment_type", "pickup")
-            fulfilment_details: str | None = None
 
             if fulfilment == "delivery":
                 fulfilment_details, loc_err = self._extract_delivery_location(msg_type, message, text)
@@ -346,76 +350,36 @@ class ConversationFlow:
                     return
                 if loc_err == "ignore":
                     return
+                context["fulfilment_details"] = fulfilment_details
+                self._set_state(conv, "COLLECT_DELIVERY_TIME", context)
+                earliest = format_slot_label(get_earliest_order_time())
+                await self.wa.send_text(
+                    phone,
+                    "Location saved! Please enter your preferred delivery date and time.\n"
+                    "_(At least *2 hours* prep time needed · Hours: *9:00 AM – 10:00 PM* · Earliest: *{earliest}*, e.g. *Tomorrow 6 PM*.)_".format(
+                        earliest=earliest
+                    ),
+                )
+                return
             elif text:
-                fulfilment_details = text
+                ok, result = validate_order_datetime(text)
+                if not ok:
+                    await self.wa.send_text(phone, result)
+                    return
+                context["fulfilment_details"] = result
+                context["requested_datetime"] = result
+                await self._send_order_summary(phone, conv, context)
+                return
             else:
                 return
 
-            context["fulfilment_details"] = fulfilment_details
-            cart = context.get("cart", [])
-            total = 0.0
-            summary_lines = []
-            for item in cart:
-                prod = await self.backend.get_product(item["product_id"])
-                if not prod or not prod.get("available"):
-                    await self.wa.send_text(
-                        phone,
-                        f"Sorry, *{item.get('name', 'an item')}* ({item.get('weight', '')}) is no longer available. Please restart your order.",
-                    )
-                    await self._send_main_menu(phone, conv)
-                    return
-
-                if prod.get("is_catalogue_item"):
-                    matched = next(
-                        (
-                            o for o in (prod.get("weight_options") or [])
-                            if o["weight_g"] == item.get("selected_weight_g")
-                        ),
-                        None,
-                    )
-                    if not matched:
-                        await self.wa.send_text(
-                            phone,
-                            f"Sorry, *{item.get('name', 'an item')}* ({item.get('weight', '')}) is no longer available. Please restart your order.",
-                        )
-                        await self._send_main_menu(phone, conv)
-                        return
-                    line_total = float(matched["price"]) * item["quantity"]
-                    total += line_total
-                    summary_lines.append(
-                        f"{prod['name']} ({matched['weight']}) - {item['quantity']} x ₹{matched['price']:.2f}"
-                    )
-                    continue
-
-                variants = self._priced_available_variants(prod)
-                live_var = next((v for v in variants if v["id"] == item.get("variant_id")), None)
-                if not live_var:
-                    await self.wa.send_text(
-                        phone,
-                        f"Sorry, *{item.get('name', 'an item')}* ({item.get('weight', '')}) is no longer available. Please restart your order.",
-                    )
-                    await self._send_main_menu(phone, conv)
-                    return
-                ok, stock_msg = self._check_variant_stock(live_var, item["quantity"])
-                if not ok:
-                    await self.wa.send_text(phone, stock_msg)
-                    await self._send_main_menu(phone, conv)
-                    return
-                line_total = float(live_var["price"]) * item["quantity"]
-                total += line_total
-                summary_lines.append(
-                    f"{prod['name']} ({live_var['weight']}) - {item['quantity']} x ₹{live_var['price']:.2f}"
-                )
-
-            lines = "\n".join(summary_lines)
-            summary = (
-                f"Your Order Summary\n\n{lines}\n\n"
-                f"Total: ₹{total:.2f}\n"
-                f"Fulfilment: {fulfilment.title()} ({fulfilment_details})\n\n"
-                "Would you like to confirm this order?"
-            )
-            self._set_state(conv, "AWAITING_CONFIRMATION", context)
-            await self.wa.send_buttons(phone, summary, [("confirm_order", "Confirm Order"), ("cancel_flow", "Cancel")])
+        if conv.state == "COLLECT_DELIVERY_TIME" and text:
+            ok, result = validate_order_datetime(text)
+            if not ok:
+                await self.wa.send_text(phone, result)
+                return
+            context["requested_datetime"] = result
+            await self._send_order_summary(phone, conv, context)
             return
 
         if conv.state == "AWAITING_CONFIRMATION":
@@ -428,6 +392,7 @@ class ConversationFlow:
                         "items": context.get("cart", []),
                         "fulfilment_type": context.get("fulfilment_type"),
                         "fulfilment_details": context.get("fulfilment_details"),
+                        "requested_datetime": context.get("requested_datetime"),
                         "idempotency_key": idempotency_key,
                     })
                 except ValueError as exc:
@@ -455,6 +420,7 @@ class ConversationFlow:
             "CUSTOM_CAKE_DETAILS",
             "CUSTOM_CAKE_FULFILMENT",
             "CUSTOM_CAKE_FULFILMENT_DETAILS",
+            "CUSTOM_CAKE_DELIVERY_TIME",
             "CUSTOM_CAKE_CONFIRM",
         }:
             self._cancel_custom_cake_draft(phone, context.get("request_code"))
@@ -658,9 +624,13 @@ class ConversationFlow:
                 context["fulfilment_type"] = fulfilment
                 self._set_state(conv, "CUSTOM_CAKE_FULFILMENT_DETAILS", context)
                 if fulfilment == "pickup":
+                    earliest = format_slot_label(get_earliest_order_time())
                     await self.wa.send_text(
                         phone,
-                        "Please enter your preferred pickup date and time (e.g., 25 Dec, 5 PM):",
+                        "Please enter your preferred pickup date and time.\n"
+                        "_(At least *2 hours* prep time needed · Hours: *9:00 AM – 10:00 PM* · Earliest: *{earliest}*, e.g. *Tomorrow 5 PM*.)_".format(
+                            earliest=earliest
+                        ),
                     )
                 else:
                     await self.wa.send_location_request(
@@ -677,7 +647,6 @@ class ConversationFlow:
 
         if conv.state == "CUSTOM_CAKE_FULFILMENT_DETAILS":
             fulfilment = context.get("fulfilment_type", "pickup")
-            fulfilment_details: str | None = None
             if fulfilment == "delivery":
                 fulfilment_details, loc_err = self._extract_delivery_location(msg_type, message, text)
                 if loc_err == "missing_coords":
@@ -694,8 +663,24 @@ class ConversationFlow:
                     return
                 if loc_err == "ignore":
                     return
+                context["fulfilment_details"] = fulfilment_details
+                self._set_state(conv, "CUSTOM_CAKE_DELIVERY_TIME", context)
+                earliest = format_slot_label(get_earliest_order_time())
+                await self.wa.send_text(
+                    phone,
+                    "Location saved! Please enter your preferred delivery date and time.\n"
+                    "_(At least *2 hours* prep time needed · Hours: *9:00 AM – 10:00 PM* · Earliest: *{earliest}*, e.g. *Tomorrow 6 PM*.)_".format(
+                        earliest=earliest
+                    ),
+                )
+                return
             elif text:
-                fulfilment_details = text
+                ok, result = validate_order_datetime(text)
+                if not ok:
+                    await self.wa.send_text(phone, result)
+                    return
+                context["fulfilment_details"] = result
+                context["requested_datetime"] = result
             elif reply_id:
                 await self.wa.send_text(
                     phone,
@@ -705,7 +690,21 @@ class ConversationFlow:
             else:
                 return
 
-            context["fulfilment_details"] = fulfilment_details
+            summary = self._build_custom_cake_summary(context)
+            self._set_state(conv, "CUSTOM_CAKE_CONFIRM", context)
+            await self.wa.send_buttons(
+                phone,
+                summary,
+                [("cc_submit", "Submit Request"), ("cancel_flow", "Cancel")],
+            )
+            return
+
+        if conv.state == "CUSTOM_CAKE_DELIVERY_TIME" and text:
+            ok, result = validate_order_datetime(text)
+            if not ok:
+                await self.wa.send_text(phone, result)
+                return
+            context["requested_datetime"] = result
             summary = self._build_custom_cake_summary(context)
             self._set_state(conv, "CUSTOM_CAKE_CONFIRM", context)
             await self.wa.send_buttons(
@@ -736,7 +735,10 @@ class ConversationFlow:
                 req.weight = str(context.get("weight") or "")[:40] or None
                 req.flavour = str(context.get("flavour") or "")[:80] or None
                 req.fulfilment_type = fulfilment[:20]
-                if fulfilment == "pickup" and fulfilment_details:
+                req_time = str(context.get("requested_datetime") or "").strip()
+                if req_time:
+                    req.required_date = req_time[:60]
+                elif fulfilment == "pickup" and fulfilment_details:
                     req.required_date = fulfilment_details[:60]
                 req.special_instructions = notes_combined or None
                 req.status = "QUOTE_PENDING"
@@ -854,11 +856,13 @@ class ConversationFlow:
             "SELECT_QUANTITY": "Please tap *1* or *More* above to choose your quantity, or type *menu* to cancel.",
             "SELECT_QUANTITY_CUSTOM": "Please enter a valid quantity between *2 and 50*, or type *menu* to cancel.",
             "SELECT_FULFILLMENT": "Please tap *Add More*, *Pickup*, or *Home Delivery* above to continue, or type *menu* to cancel.",
+            "COLLECT_DELIVERY_TIME": "Please enter your preferred delivery date and time (at least 2 hours from now, between 9:00 AM and 10:00 PM), or type *menu* to cancel.",
             "AWAITING_CONFIRMATION": "Please tap *Confirm Order* or *Cancel* above to continue, or type *menu* to start over.",
             "CUSTOM_CAKE_WEIGHT": "Please tap *Choose Weight* above to pick your cake weight, or type *menu* to cancel.",
             "CUSTOM_CAKE_FLAVOUR": "Please tap *Choose Flavour* above to select a flavour, or type *menu* to cancel.",
             "CUSTOM_CAKE_DETAILS": "Please reply with your cake details (or type *skip* to continue without notes), or type *menu* to cancel.",
             "CUSTOM_CAKE_FULFILMENT": "Please choose *Pickup* or *Home Delivery* above, or type *menu* to cancel.",
+            "CUSTOM_CAKE_DELIVERY_TIME": "Please enter your preferred delivery date and time (at least 2 hours from now, between 9:00 AM and 10:00 PM), or type *menu* to cancel.",
             "CUSTOM_CAKE_CONFIRM": "Please tap *Submit Request* or *Cancel* above to continue, or type *menu* to start over.",
             "CUSTOM_CAKE_APPROVAL_PENDING": "Please tap *Accept* or *Reject* on your quotation above, or type *menu* to return to the menu.",
             "MAIN_MENU": "Please tap *Open Menu* above to choose an option, or type *menu* to see the menu again.",
@@ -1140,6 +1144,91 @@ class ConversationFlow:
             [("add_more", "Add More"), ("checkout_pickup", "Pickup"), ("checkout_delivery", "Home Delivery")],
         )
 
+    async def _send_order_summary(
+        self,
+        phone: str,
+        conv: Conversation,
+        context: dict,
+    ) -> None:
+        fulfilment = context.get("fulfilment_type", "pickup")
+        fulfilment_details = context.get("fulfilment_details", "-")
+        requested_datetime = str(context.get("requested_datetime") or "").strip()
+        cart = context.get("cart", [])
+        total = 0.0
+        summary_lines = []
+        for item in cart:
+            prod = await self.backend.get_product(item["product_id"])
+            if not prod or not prod.get("available"):
+                await self.wa.send_text(
+                    phone,
+                    f"Sorry, *{item.get('name', 'an item')}* ({item.get('weight', '')}) is no longer available. Please restart your order.",
+                )
+                await self._send_main_menu(phone, conv)
+                return
+
+            if prod.get("is_catalogue_item"):
+                matched = next(
+                    (
+                        o for o in (prod.get("weight_options") or [])
+                        if o["weight_g"] == item.get("selected_weight_g")
+                    ),
+                    None,
+                )
+                if not matched:
+                    await self.wa.send_text(
+                        phone,
+                        f"Sorry, *{item.get('name', 'an item')}* ({item.get('weight', '')}) is no longer available. Please restart your order.",
+                    )
+                    await self._send_main_menu(phone, conv)
+                    return
+                line_total = float(matched["price"]) * item["quantity"]
+                total += line_total
+                summary_lines.append(
+                    f"{prod['name']} ({matched['weight']}) - {item['quantity']} x ₹{matched['price']:.2f}"
+                )
+                continue
+
+            variants = self._priced_available_variants(prod)
+            live_var = next((v for v in variants if v["id"] == item.get("variant_id")), None)
+            if not live_var:
+                await self.wa.send_text(
+                    phone,
+                    f"Sorry, *{item.get('name', 'an item')}* ({item.get('weight', '')}) is no longer available. Please restart your order.",
+                )
+                await self._send_main_menu(phone, conv)
+                return
+            ok, stock_msg = self._check_variant_stock(live_var, item["quantity"])
+            if not ok:
+                await self.wa.send_text(phone, stock_msg)
+                await self._send_main_menu(phone, conv)
+                return
+            line_total = float(live_var["price"]) * item["quantity"]
+            total += line_total
+            summary_lines.append(
+                f"{prod['name']} ({live_var['weight']}) - {item['quantity']} x ₹{live_var['price']:.2f}"
+            )
+
+        lines = "\n".join(summary_lines)
+        time_line = (
+            f"\nPreferred Time: {requested_datetime}"
+            if (fulfilment == "delivery" and requested_datetime)
+            else ""
+        )
+        summary = (
+            f"Your Order Summary\n\n{lines}\n\n"
+            f"Total: ₹{total:.2f}\n"
+            f"Fulfilment: {fulfilment.title()} ({fulfilment_details}){time_line}\n\n"
+            "Would you like to confirm this order?"
+        )
+        if len(summary) > 1024:
+            summary = summary[:1021] + "..."
+        self._set_state(conv, "AWAITING_CONFIRMATION", context)
+        await self.wa.send_buttons(
+            phone,
+            summary,
+            [("confirm_order", "Confirm Order"), ("cancel_flow", "Cancel")],
+        )
+
     @classmethod
     def _looks_like_order_id(cls, text: str) -> bool:
         cleaned = text.strip()
@@ -1240,6 +1329,12 @@ class ConversationFlow:
         flavour = context.get("flavour", "-")
         fulfilment = context.get("fulfilment_type", "pickup")
         fulfilment_details = context.get("fulfilment_details", "-")
+        requested_datetime = str(context.get("requested_datetime") or "").strip()
+        time_line = (
+            f"\nPreferred Time: {requested_datetime}"
+            if (fulfilment == "delivery" and requested_datetime)
+            else ""
+        )
         notes_preview = self._combine_custom_cake_notes(context, include_fulfilment=False) or "None"
         if len(notes_preview) > 350:
             notes_preview = notes_preview[:347] + "..."
@@ -1250,7 +1345,7 @@ class ConversationFlow:
             f"Weight: {weight}\n"
             f"Flavour: {flavour}\n"
             f"Notes: {notes_preview}\n"
-            f"Fulfilment: {fulfilment.title()} ({fulfilment_details})\n\n"
+            f"Fulfilment: {fulfilment.title()} ({fulfilment_details}){time_line}\n\n"
             "Submit this request for a price quotation?"
         )
         return summary if len(summary) <= 1024 else summary[:1021] + "..."
