@@ -434,3 +434,110 @@ def test_batched_messages_sorted_chronologically_and_main_menu_text_no_spam(wa_c
     assert outs[0].message_type == "interactive"
     assert outs[1].message_type == "text"
     db.close()
+
+
+def test_greetings_and_emojis_do_not_reset_active_flows(wa_client, monkeypatch):
+    from app.models.custom_cake import SupportTicket
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "whatsapp_app_secret", "")
+    monkeypatch.setattr(settings, "whatsapp_access_token", "")
+
+    def _last_out(phone: str) -> MessageLog:
+        db = get_session_factory()()
+        try:
+            return (
+                db.query(MessageLog)
+                .filter_by(whatsapp_number=phone, direction="outbound")
+                .order_by(MessageLog.id.desc())
+                .first()
+            )
+        finally:
+            db.close()
+
+    # Edge case 1: Track My Order -> "Hi", text emoji, sticker emoji all stay in ORDER_TRACKING
+    p_track = "919444000111"
+    assert _send_wa_event(wa_client, p_track, "wamid.tr0", {"type": "text", "text": {"body": "Hi"}}).status_code == 200
+    assert _send_wa_event(
+        wa_client, p_track, "wamid.tr1", {"type": "interactive", "interactive": {"type": "list_reply", "list_reply": {"id": "menu_track"}}}
+    ).status_code == 200
+
+    for idx, body in enumerate([
+        {"type": "text", "text": {"body": "Hi"}},
+        {"type": "text", "text": {"body": "😊"}},
+        {"type": "sticker", "sticker": {"id": "stk_1"}},
+    ]):
+        assert _send_wa_event(wa_client, p_track, f"wamid.tr_bad_{idx}", body).status_code == 200
+        out = _last_out(p_track).payload_json
+        assert "Welcome to BakeBridge" not in out
+        assert "valid Order ID" in out
+        db = get_session_factory()()
+        assert db.query(Conversation).filter_by(whatsapp_number=p_track).first().state == "ORDER_TRACKING"
+        db.close()
+
+    # Explicit "menu" still resets back to Welcome menu
+    assert _send_wa_event(wa_client, p_track, "wamid.tr_menu", {"type": "text", "text": {"body": "menu"}}).status_code == 200
+    assert "Welcome to BakeBridge" in _last_out(p_track).payload_json
+
+    # Edge case 2: SELECT_FULFILLMENT -> text emoji, sticker, "Hi" keep cart and state intact
+    prod_id, _ = _get_or_create_product(
+        "GK-EMOJI-01",
+        "Emoji Guard Cake",
+        [{"weight": "500 GM", "price": 500.0}],
+    )
+    p_cart = "919444000222"
+    assert _send_wa_event(wa_client, p_cart, "wamid.em0", {"type": "text", "text": {"body": "Hi"}}).status_code == 200
+    assert _send_wa_event(
+        wa_client, p_cart, "wamid.em1", {"type": "interactive", "interactive": {"type": "list_reply", "list_reply": {"id": "menu_order"}}}
+    ).status_code == 200
+    assert _send_wa_event(
+        wa_client, p_cart, "wamid.em2", {"type": "interactive", "interactive": {"type": "list_reply", "list_reply": {"id": f"prod_{prod_id}"}}}
+    ).status_code == 200
+    assert _send_wa_event(wa_client, p_cart, "wamid.em3", {"type": "text", "text": {"body": "1"}}).status_code == 200
+
+    for idx, body in enumerate([
+        {"type": "text", "text": {"body": "👍"}},
+        {"type": "sticker", "sticker": {"id": "stk_2"}},
+        {"type": "text", "text": {"body": "Hi"}},
+    ]):
+        assert _send_wa_event(wa_client, p_cart, f"wamid.em_bad_{idx}", body).status_code == 200
+        out = _last_out(p_cart).payload_json
+        assert "Welcome to BakeBridge" not in out
+        assert "Add More" in out
+        db = get_session_factory()()
+        conv = db.query(Conversation).filter_by(whatsapp_number=p_cart).first()
+        assert conv.state == "SELECT_FULFILLMENT"
+        assert len(json.loads(conv.context_json)["cart"]) == 1
+        db.close()
+
+    # Edge case 3: Contact Support -> "Hi" & emoji stay in HUMAN_SUPPORT without bogus tickets
+    p_sup = "919444000333"
+    assert _send_wa_event(wa_client, p_sup, "wamid.sp0", {"type": "text", "text": {"body": "Hi"}}).status_code == 200
+    assert _send_wa_event(
+        wa_client, p_sup, "wamid.sp1", {"type": "interactive", "interactive": {"type": "list_reply", "list_reply": {"id": "menu_support"}}}
+    ).status_code == 200
+
+    for idx, body in enumerate([
+        {"type": "text", "text": {"body": "Hi"}},
+        {"type": "text", "text": {"body": "🙏"}},
+        {"type": "sticker", "sticker": {"id": "stk_3"}},
+    ]):
+        assert _send_wa_event(wa_client, p_sup, f"wamid.sp_bad_{idx}", body).status_code == 200
+        out = _last_out(p_sup).payload_json
+        assert "Welcome to BakeBridge" not in out
+        assert "describe your issue" in out.lower()
+        db = get_session_factory()()
+        conv = db.query(Conversation).filter_by(whatsapp_number=p_sup).first()
+        assert conv.state == "HUMAN_SUPPORT"
+        assert conv.human_handoff is False
+        assert db.query(SupportTicket).filter_by(whatsapp_number=p_sup).count() == 0
+        db.close()
+
+    # Real issue description creates the ticket and enables human_handoff
+    assert _send_wa_event(
+        wa_client, p_sup, "wamid.sp_real", {"type": "text", "text": {"body": "My delivery for BB1001 is delayed"}}
+    ).status_code == 200
+    db = get_session_factory()()
+    assert db.query(Conversation).filter_by(whatsapp_number=p_sup).first().human_handoff is True
+    assert db.query(SupportTicket).filter_by(whatsapp_number=p_sup).count() == 1
+    db.close()

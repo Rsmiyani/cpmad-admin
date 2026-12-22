@@ -21,6 +21,9 @@ class ConversationFlow:
         r"https?://(?:www\.|maps\.)?(?:google\.[a-z.]+/maps|goo\.gl/maps|maps\.app\.goo\.gl)\S*",
         re.IGNORECASE,
     )
+    _ORDER_ID_RE = re.compile(r"^[A-Za-z0-9-]{4,32}$")
+    _RESET_COMMANDS = {"menu", "restart", "start"}
+    _GREETING_WORDS = {"hi", "hello", "hey"}
     MAX_CUSTOM_CAKE_IMAGES = 3
     CUSTOM_CAKE_WEIGHTS_G = tuple(range(500, 5001, 500))
     CUSTOM_CAKE_FLAVOURS = (
@@ -104,8 +107,13 @@ class ConversationFlow:
         if msg_type == "reaction":
             return
 
-        if text.lower() in {"hi", "hello", "menu", "restart", "start"}:
+        lower_text = text.lower()
+        if lower_text in self._RESET_COMMANDS:
             conv.human_handoff = False
+            await self._send_main_menu(phone, conv)
+            return
+
+        if lower_text in self._GREETING_WORDS and not conv.human_handoff and conv.state in {"WELCOME", "MAIN_MENU"}:
             await self._send_main_menu(phone, conv)
             return
 
@@ -844,16 +852,32 @@ class ConversationFlow:
                 await self.wa.send_text(phone, "Quotation declined. Type *menu* anytime if you'd like to start a new request.")
             return
 
-        if conv.state == "ORDER_TRACKING" and text:
+        if conv.state == "ORDER_TRACKING":
+            if not text or not self._looks_like_order_id(text):
+                await self.wa.send_text(
+                    phone,
+                    "Please enter a valid Order ID (e.g., *BB1001*) to track your order, or type *menu* to cancel.",
+                )
+                return
             order = await self.backend.get_order_status(text, phone)
-            self._set_state(conv, "MAIN_MENU", {})
             if not order:
-                await self.wa.send_text(phone, f"Order *{text}* was not found for your number.")
-            else:
-                await self.wa.send_text(phone, f"Your order *{order['order_id']}* is currently *{order['status']}*.")
+                await self.wa.send_text(
+                    phone,
+                    f"Order *{text}* was not found for your number.\n"
+                    "Please double-check your Order ID and try again, or type *menu* to return to the menu.",
+                )
+                return
+            self._set_state(conv, "MAIN_MENU", {})
+            await self.wa.send_text(phone, f"Your order *{order['order_id']}* is currently *{order['status']}*.")
             return
 
-        if conv.state == "ORDER_CANCELLATION" and text:
+        if conv.state == "ORDER_CANCELLATION":
+            if not text or not self._looks_like_order_id(text):
+                await self.wa.send_text(
+                    phone,
+                    "Please enter a valid Order ID (e.g., *BB1001*) to cancel your order, or type *menu* to go back.",
+                )
+                return
             result = await self.backend.cancel_order(text, phone)
             self._set_state(conv, "MAIN_MENU", {})
             if result.get("cancelled"):
@@ -862,7 +886,19 @@ class ConversationFlow:
                 await self.wa.send_text(phone, f"Could not cancel order: {result.get('reason', 'Unknown error')}")
             return
 
-        if conv.state == "HUMAN_SUPPORT" and text:
+        if conv.state == "HUMAN_SUPPORT":
+            if lower_text in self._GREETING_WORDS:
+                await self.wa.send_text(
+                    phone,
+                    "Hi! Please briefly describe your issue (for example, your order ID or question) so our bakery team can help you right away.\n\nType *menu* anytime to cancel.",
+                )
+                return
+            if not text or not any(ch.isalnum() for ch in text):
+                await self.wa.send_text(
+                    phone,
+                    "Please describe your issue in a short message so our bakery team can assist you, or type *menu* to cancel.",
+                )
+                return
             self.db.add(SupportTicket(whatsapp_number=phone, description=text))
             conv.human_handoff = True
             self.db.commit()
@@ -881,18 +917,27 @@ class ConversationFlow:
             )
             return
 
-        if conv.state == "CUSTOM_CAKE_DETAILS":
-            await self.wa.send_text(
-                phone,
-                "Please reply with your cake details (or type *skip* to continue without notes), or type *menu* to cancel.",
-            )
-            return
-
-        if conv.state == "MAIN_MENU":
-            await self.wa.send_text(
-                phone,
-                "Please tap *Open Menu* above to choose an option, or type *menu* to see the menu again.",
-            )
+        # Keep the customer inside their active step on stray emojis, stickers, greetings,
+        # or unexpected messages instead of resetting to the Welcome menu.
+        state_prompts = {
+            "BROWSE_PRODUCTS": "Please tap *View Products* above to choose a cake (or reply with a cake code like *GK-01*), or type *menu* to start over.",
+            "ENTER_CAKE_CODE": "Please reply with a cake code from the catalogue (e.g., *GK-01*), or type *menu* to go back.",
+            "SELECT_WEIGHT": "Please choose a weight from the options above, or type *menu* to cancel.",
+            "SELECT_VARIANT": "Please select a weight from the options above, or type *menu* to cancel.",
+            "SELECT_QUANTITY": "Please enter a valid quantity (1 to 50), or type *menu* to cancel.",
+            "SELECT_FULFILLMENT": "Please tap *Add More*, *Pickup*, or *Home Delivery* above to continue, or type *menu* to cancel.",
+            "AWAITING_CONFIRMATION": "Please tap *Confirm Order* or *Cancel* above to continue, or type *menu* to start over.",
+            "CUSTOM_CAKE_WEIGHT": "Please tap *Choose Weight* above to pick your cake weight, or type *menu* to cancel.",
+            "CUSTOM_CAKE_FLAVOUR": "Please tap *Choose Flavour* above to select a flavour, or type *menu* to cancel.",
+            "CUSTOM_CAKE_DETAILS": "Please reply with your cake details (or type *skip* to continue without notes), or type *menu* to cancel.",
+            "CUSTOM_CAKE_FULFILMENT": "Please choose *Pickup* or *Home Delivery* above, or type *menu* to cancel.",
+            "CUSTOM_CAKE_CONFIRM": "Please tap *Submit Request* or *Cancel* above to continue, or type *menu* to start over.",
+            "CUSTOM_CAKE_APPROVAL_PENDING": "Please tap *Accept* or *Reject* on your quotation above, or type *menu* to return to the menu.",
+            "MAIN_MENU": "Please tap *Open Menu* above to choose an option, or type *menu* to see the menu again.",
+        }
+        prompt = state_prompts.get(conv.state)
+        if prompt:
+            await self.wa.send_text(phone, prompt)
             return
 
         await self._send_main_menu(phone, conv)
@@ -1052,6 +1097,11 @@ class ConversationFlow:
             button_label="View Products",
             sections=[{"title": "Available Items", "rows": rows}],
         )
+
+    @classmethod
+    def _looks_like_order_id(cls, text: str) -> bool:
+        cleaned = text.strip()
+        return bool(cls._ORDER_ID_RE.match(cleaned)) and any(ch.isdigit() for ch in cleaned)
 
     def _extract_delivery_location(
         self, msg_type: str | None, message: dict, text: str
