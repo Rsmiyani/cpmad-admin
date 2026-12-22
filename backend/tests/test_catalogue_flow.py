@@ -342,3 +342,73 @@ def test_main_menu_hides_browse_products_and_delivery_uses_location(cat_client, 
     assert order2 is not None
     assert order2.delivery_address == "https://maps.app.goo.gl/xyz123"
     db.close()
+
+
+def test_quantity_one_and_more_buttons_flow(cat_client, monkeypatch):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "whatsapp_app_secret", "")
+    monkeypatch.setattr(settings, "whatsapp_access_token", "")
+
+    db = get_session_factory()()
+    import_catalogue_from_json(db, CAKES_JSON, activate_priced=True)
+    db.close()
+
+    # Path A: Tap "1" button -> immediately adds qty=1 and enters SELECT_FULFILLMENT
+    p1 = "919777000333"
+    assert _wa_event(cat_client, p1, "wamid.q1_a", {"type": "text", "text": {"body": "Hi"}}).status_code == 200
+    assert _wa_event(cat_client, p1, "wamid.q1_b", {"type": "text", "text": {"body": "GK-125"}}).status_code == 200
+
+    db = get_session_factory()()
+    qty_prompt = db.query(MessageLog).filter_by(whatsapp_number=p1, direction="outbound").order_by(MessageLog.id.desc()).first()
+    qty_payload = json.loads(qty_prompt.payload_json)
+    btns = [(b["reply"]["id"], b["reply"]["title"]) for b in qty_payload["interactive"]["action"]["buttons"]]
+    assert btns == [("qty_1", "1"), ("qty_more", "More")]
+    db.close()
+
+    assert _wa_event(
+        cat_client,
+        p1,
+        "wamid.q1_c",
+        {"type": "interactive", "interactive": {"type": "button_reply", "button_reply": {"id": "qty_1"}}},
+    ).status_code == 200
+
+    db = get_session_factory()()
+    conv1 = db.query(Conversation).filter_by(whatsapp_number=p1).first()
+    assert conv1.state == "SELECT_FULFILLMENT"
+    assert json.loads(conv1.context_json)["cart"][0]["quantity"] == 1
+    db.close()
+
+    # Path B: Tap "More" button -> asks for 2 to 50, rejects 1/51/emoji, accepts 4
+    p2 = "919777000444"
+    assert _wa_event(cat_client, p2, "wamid.qm_a", {"type": "text", "text": {"body": "Hi"}}).status_code == 200
+    assert _wa_event(cat_client, p2, "wamid.qm_b", {"type": "text", "text": {"body": "GK-01"}}).status_code == 200
+    assert _wa_event(
+        cat_client,
+        p2,
+        "wamid.qm_c",
+        {"type": "interactive", "interactive": {"type": "list_reply", "list_reply": {"id": "wt_1000"}}},
+    ).status_code == 200
+    assert _wa_event(
+        cat_client,
+        p2,
+        "wamid.qm_more",
+        {"type": "interactive", "interactive": {"type": "button_reply", "button_reply": {"id": "qty_more"}}},
+    ).status_code == 200
+
+    for idx, bad_msg in enumerate([
+        {"type": "text", "text": {"body": "1"}},
+        {"type": "text", "text": {"body": "51"}},
+        {"type": "text", "text": {"body": "two"}},
+        {"type": "sticker", "sticker": {"id": "stk_q"}},
+    ]):
+        assert _wa_event(cat_client, p2, f"wamid.qm_bad_{idx}", bad_msg).status_code == 200
+        db = get_session_factory()()
+        assert db.query(Conversation).filter_by(whatsapp_number=p2).first().state == "SELECT_QUANTITY_CUSTOM"
+        db.close()
+
+    assert _wa_event(cat_client, p2, "wamid.qm_ok", {"type": "text", "text": {"body": "4"}}).status_code == 200
+    db = get_session_factory()()
+    conv2 = db.query(Conversation).filter_by(whatsapp_number=p2).first()
+    assert conv2.state == "SELECT_FULFILLMENT"
+    assert json.loads(conv2.context_json)["cart"][0]["quantity"] == 4
+    db.close()

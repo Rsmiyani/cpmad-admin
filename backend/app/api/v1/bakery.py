@@ -1,18 +1,191 @@
+import json
+import logging
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_admin
 from app.db.session import get_db
 from app.models.admin_user import AdminUser
+from app.models.bakery import Order
+from app.models.conversation import Customer, MessageLog
 from app.services.catalogue_importer import import_catalogue
 from app.services.category_service import CategoryService
 from app.services.customer_service import CustomerService
 from app.services.inventory_service import InventoryService
 from app.services.order_service import OrderService
 from app.services.product_service import ProductService
+from app.services.template_service import TemplateService
+from app.utils.location import extract_delivery_label, extract_maps_url
+
+logger = logging.getLogger("bakebridge.bakery_api")
 
 router = APIRouter(tags=["Bakery"])
+
+_STATUS_TEMPLATE_MAP: dict[str, str] = {
+    "CONFIRMED": "order_confirmation",
+    "PREPARING": "order_preparing",
+    "READY": "order_ready",
+    "DISPATCHED": "order_dispatched",
+    "CANCELLED": "order_cancelled",
+}
+
+
+def _as_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
+def _iso(dt: datetime | None) -> str | None:
+    utc = _as_utc(dt)
+    return utc.isoformat() if utc else None
+
+
+def _parse_message_log(log: MessageLog) -> dict:
+    template_name: str | None = None
+    preview = ""
+    try:
+        payload = json.loads(log.payload_json or "{}")
+    except (ValueError, TypeError):
+        payload = {}
+
+    if isinstance(payload, dict):
+        tpl = payload.get("template")
+        if isinstance(tpl, dict):
+            template_name = tpl.get("name")
+            comps = tpl.get("components") or []
+            params: list[str] = []
+            for comp in comps:
+                if isinstance(comp, dict) and comp.get("type") == "body":
+                    for p in comp.get("parameters") or []:
+                        if isinstance(p, dict) and p.get("text") is not None:
+                            params.append(str(p["text"]))
+            preview = f"Template: {template_name}" + (f" ({', '.join(params)})" if params else "")
+        elif isinstance(payload.get("text"), dict):
+            preview = str(payload["text"].get("body") or "")[:200]
+        elif isinstance(payload.get("interactive"), dict):
+            body = payload["interactive"].get("body") or {}
+            preview = str(body.get("text") or "")[:200]
+
+    return {
+        "id": log.id,
+        "message_type": log.message_type,
+        "template_name": template_name,
+        "status": log.status,
+        "created_at": _iso(log.created_at),
+        "preview": preview,
+    }
+
+
+def _serialize_order(
+    order: Order,
+    customer: Customer | None,
+    phone_logs: list[MessageLog] | None = None,
+) -> dict:
+    maps_url = extract_maps_url(order.delivery_address)
+    place_label = extract_delivery_label(order.delivery_address) if order.delivery_address else None
+    amount_paid = float(order.final_total) if order.payment_status == "PAID" else 0.0
+
+    template_history: list[dict] = []
+    if phone_logs:
+        order_num = order.order_number
+        for log in phone_logs:
+            if log.direction != "outbound":
+                continue
+            if (order_num and order_num in (log.payload_json or "")) or log.message_type == "template":
+                template_history.append(_parse_message_log(log))
+
+    return {
+        "id": order.id,
+        "order_number": order.order_number,
+        "customer_id": order.customer_id,
+        "customer_name": customer.name if customer else None,
+        "customer_phone": customer.whatsapp_number if customer else None,
+        "total_quantity": order.total_quantity,
+        "subtotal": float(order.subtotal),
+        "additional_charges": float(order.additional_charges),
+        "discount": float(order.discount),
+        "final_total": float(order.final_total),
+        "amount_paid": amount_paid,
+        "fulfilment_type": order.fulfilment_type,
+        "delivery_address": order.delivery_address,
+        "delivery_place_label": place_label,
+        "delivery_maps_url": maps_url,
+        "requested_datetime": order.requested_datetime,
+        "payment_status": order.payment_status,
+        "order_status": order.order_status,
+        "order_source": order.order_source,
+        "created_at": _iso(order.created_at),
+        "updated_at": _iso(order.updated_at),
+        "items": [
+            {
+                "id": item.id,
+                "product_id": item.product_id,
+                "product_code": item.product_code,
+                "product_name_snapshot": item.product_name_snapshot,
+                "selected_weight": item.selected_weight,
+                "quantity": item.quantity,
+                "unit_price_snapshot": float(item.unit_price_snapshot),
+                "line_total": float(item.line_total),
+            }
+            for item in (order.items or [])
+        ],
+        "template_history": template_history[:50],
+    }
+
+
+def _enrich_single_order(db: Session, order: Order) -> dict:
+    customer = db.query(Customer).filter(Customer.id == order.customer_id).first()
+    phone_logs: list[MessageLog] = []
+    if customer and customer.whatsapp_number:
+        phone_logs = (
+            db.query(MessageLog)
+            .filter(
+                MessageLog.whatsapp_number == customer.whatsapp_number,
+                MessageLog.direction == "outbound",
+            )
+            .order_by(MessageLog.id.desc())
+            .limit(100)
+            .all()
+        )
+    return _serialize_order(order, customer, phone_logs)
+
+
+async def _safe_send_order_template(
+    db: Session,
+    order: Order,
+    template_name: str,
+    variables: list[str],
+    fallback_text: str,
+) -> None:
+    customer = db.query(Customer).filter(Customer.id == order.customer_id).first()
+    if not customer or not customer.whatsapp_number:
+        return
+    try:
+        tpl_service = TemplateService(db)
+        await tpl_service.send_notification(
+            whatsapp_number=customer.whatsapp_number,
+            template_name=template_name,
+            variables=variables,
+            fallback_text=fallback_text,
+        )
+    except Exception as exc:
+        logger.warning(
+            "Failed to send WhatsApp template '%s' for order %s: %s",
+            template_name,
+            order.order_number,
+            exc,
+        )
+
+
+def _resolve_order_or_404(db: Session, order_ref: str | int) -> Order:
+    order = OrderService(db).get_by_ref(order_ref)
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+    return order
 
 
 class CategoryCreate(BaseModel):
@@ -80,6 +253,24 @@ class OrderCreate(BaseModel):
 
 class OrderStatusUpdate(BaseModel):
     status: str
+    reason: str | None = None
+
+
+class OrderPaymentUpdate(BaseModel):
+    payment_status: str
+    send_reminder: bool = False
+    note: str | None = None
+
+
+class OrderModifyPayload(BaseModel):
+    final_total: float | None = Field(default=None, ge=0)
+    requested_datetime: str | None = None
+    delivery_address: str | None = None
+    note: str | None = None
+
+
+class OrderReschedulePayload(BaseModel):
+    requested_datetime: str
 
 
 class InventoryAdjust(BaseModel):
@@ -211,7 +402,70 @@ def run_catalogue_import(
 
 @router.get("/customers")
 def list_customers(db: Session = Depends(get_db), _admin: AdminUser = Depends(get_current_admin)):
-    return [{"id": c.id, "whatsapp_number": c.whatsapp_number, "name": c.name} for c in CustomerService(db).list_customers()]
+    customers = CustomerService(db).list_customers()
+    if not customers:
+        return []
+
+    cust_ids = [c.id for c in customers]
+    orders = (
+        db.query(Order)
+        .filter(Order.customer_id.in_(cust_ids))
+        .order_by(Order.created_at.desc(), Order.id.desc())
+        .all()
+    )
+    orders_by_cust: dict[int, list[Order]] = {}
+    for o in orders:
+        orders_by_cust.setdefault(o.customer_id, []).append(o)
+
+    result: list[dict] = []
+    for c in customers:
+        cust_orders = orders_by_cust.get(c.id, [])
+        total_orders = len(cust_orders)
+        active_orders = sum(1 for o in cust_orders if o.order_status not in {"COMPLETED", "CANCELLED"})
+        total_spent = sum(
+            float(o.final_total)
+            for o in cust_orders
+            if o.order_status != "CANCELLED" and o.payment_status != "REFUNDED"
+        )
+        last_order_dt = max((_as_utc(o.created_at) for o in cust_orders if o.created_at), default=None)
+        activity_candidates = [
+            dt
+            for dt in (_as_utc(c.last_incoming_message_at), last_order_dt, _as_utc(c.updated_at))
+            if dt is not None
+        ]
+        last_active_dt = max(activity_candidates, default=None)
+
+        saved_locations: list[dict] = []
+        seen_urls: set[str] = set()
+        for o in cust_orders:
+            maps_url = extract_maps_url(o.delivery_address)
+            if maps_url and maps_url not in seen_urls:
+                seen_urls.add(maps_url)
+                saved_locations.append(
+                    {
+                        "label": extract_delivery_label(o.delivery_address) or "Delivery location",
+                        "maps_url": maps_url,
+                        "order_number": o.order_number,
+                    }
+                )
+
+        result.append(
+            {
+                "id": c.id,
+                "whatsapp_number": c.whatsapp_number,
+                "name": c.name,
+                "address": c.address,
+                "email": c.email,
+                "total_orders": total_orders,
+                "active_orders": active_orders,
+                "total_spent": round(total_spent, 2),
+                "last_order_at": last_order_dt.isoformat() if last_order_dt else None,
+                "last_active_at": last_active_dt.isoformat() if last_active_dt else None,
+                "saved_locations": saved_locations,
+                "order_numbers": [o.order_number for o in cust_orders],
+            }
+        )
+    return result
 
 
 @router.get("/customers/{customer_id}")
@@ -230,18 +484,36 @@ def create_customer(payload: CustomerCreate, db: Session = Depends(get_db), _adm
 
 @router.get("/orders")
 def list_orders(db: Session = Depends(get_db), _admin: AdminUser = Depends(get_current_admin)):
+    orders = OrderService(db).list_orders()
+    if not orders:
+        return []
+
+    cust_ids = list({o.customer_id for o in orders})
+    customers = db.query(Customer).filter(Customer.id.in_(cust_ids)).all()
+    cust_map = {c.id: c for c in customers}
+
+    phones = [c.whatsapp_number for c in customers if c.whatsapp_number]
+    logs_by_phone: dict[str, list[MessageLog]] = {}
+    if phones:
+        logs = (
+            db.query(MessageLog)
+            .filter(MessageLog.whatsapp_number.in_(phones), MessageLog.direction == "outbound")
+            .order_by(MessageLog.id.desc())
+            .all()
+        )
+        for log in logs:
+            logs_by_phone.setdefault(log.whatsapp_number, []).append(log)
+
     return [
-        {"id": o.id, "order_number": o.order_number, "order_status": o.order_status, "final_total": float(o.final_total)}
-        for o in OrderService(db).list_orders()
+        _serialize_order(o, cust_map.get(o.customer_id), logs_by_phone.get(cust_map[o.customer_id].whatsapp_number, []) if o.customer_id in cust_map else [])
+        for o in orders
     ]
 
 
-@router.get("/orders/{order_id}")
-def get_order(order_id: int, db: Session = Depends(get_db), _admin: AdminUser = Depends(get_current_admin)):
-    o = OrderService(db).get_by_id(order_id)
-    if not o:
-        raise HTTPException(status_code=404, detail="Order not found")
-    return {"id": o.id, "order_number": o.order_number, "order_status": o.order_status, "final_total": float(o.final_total)}
+@router.get("/orders/{order_ref}")
+def get_order(order_ref: str, db: Session = Depends(get_db), _admin: AdminUser = Depends(get_current_admin)):
+    order = _resolve_order_or_404(db, order_ref)
+    return _enrich_single_order(db, order)
 
 
 @router.post("/orders")
@@ -262,21 +534,170 @@ def create_order(payload: OrderCreate, db: Session = Depends(get_db), _admin: Ad
 
 
 @router.patch("/orders/{order_id}/status")
-def update_order_status(order_id: int, payload: OrderStatusUpdate, db: Session = Depends(get_db), _admin: AdminUser = Depends(get_current_admin)):
+async def update_order_status(
+    order_id: str,
+    payload: OrderStatusUpdate,
+    db: Session = Depends(get_db),
+    _admin: AdminUser = Depends(get_current_admin),
+):
+    existing = _resolve_order_or_404(db, order_id)
     try:
-        o = OrderService(db).update_status(order_id, payload.status)
-        return {"id": o.id, "order_number": o.order_number, "order_status": o.order_status}
+        order = OrderService(db).update_status(existing.id, payload.status)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+    tpl_name = _STATUS_TEMPLATE_MAP.get(order.order_status)
+    if tpl_name:
+        reason_suffix = f" Reason: {payload.reason.strip()}" if payload.reason and payload.reason.strip() else ""
+        fallback = f"Update on your BakeBridge order {order.order_number}: status is now {order.order_status}.{reason_suffix}"
+        await _safe_send_order_template(
+            db,
+            order,
+            tpl_name,
+            [order.order_number, order.order_status],
+            fallback,
+        )
+    return _enrich_single_order(db, order)
+
+
+@router.patch("/orders/{order_id}/payment")
+async def update_order_payment(
+    order_id: str,
+    payload: OrderPaymentUpdate,
+    db: Session = Depends(get_db),
+    _admin: AdminUser = Depends(get_current_admin),
+):
+    existing = _resolve_order_or_404(db, order_id)
+    try:
+        order = OrderService(db).update_payment_status(existing.id, payload.payment_status)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    note_suffix = f" Note: {payload.note.strip()}" if payload.note and payload.note.strip() else ""
+    if order.payment_status == "PAID":
+        await _safe_send_order_template(
+            db,
+            order,
+            "payment_received",
+            [order.order_number, f"{float(order.final_total):.2f}"],
+            f"Payment received for BakeBridge order {order.order_number} (₹{float(order.final_total):.2f}). Thank you!{note_suffix}",
+        )
+    elif order.payment_status == "REFUNDED":
+        await _safe_send_order_template(
+            db,
+            order,
+            "refund_processed",
+            [order.order_number, f"{float(order.final_total):.2f}"],
+            f"Refund processed for BakeBridge order {order.order_number} (₹{float(order.final_total):.2f}).{note_suffix}",
+        )
+    elif payload.send_reminder or order.payment_status == "PAYMENT_PENDING":
+        await _safe_send_order_template(
+            db,
+            order,
+            "payment_pending",
+            [order.order_number, f"{float(order.final_total):.2f}"],
+            f"Payment reminder for BakeBridge order {order.order_number}: ₹{float(order.final_total):.2f} is pending.{note_suffix}",
+        )
+
+    return _enrich_single_order(db, order)
+
+
+@router.post("/orders/{order_id}/modify")
+async def modify_order(
+    order_id: str,
+    payload: OrderModifyPayload,
+    db: Session = Depends(get_db),
+    _admin: AdminUser = Depends(get_current_admin),
+):
+    existing = _resolve_order_or_404(db, order_id)
+    try:
+        order = OrderService(db).modify_order(
+            existing.id,
+            final_total=payload.final_total,
+            requested_datetime=payload.requested_datetime,
+            delivery_address=payload.delivery_address,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    note_suffix = f" Note: {payload.note.strip()}" if payload.note and payload.note.strip() else ""
+    fallback = (
+        f"Your BakeBridge order {order.order_number} has been updated. "
+        f"Total: ₹{float(order.final_total):.2f}."
+        + (f" Schedule: {order.requested_datetime}." if order.requested_datetime else "")
+        + note_suffix
+    )
+    await _safe_send_order_template(
+        db,
+        order,
+        "order_modified",
+        [order.order_number, f"{float(order.final_total):.2f}"],
+        fallback,
+    )
+    return _enrich_single_order(db, order)
+
+
+@router.post("/orders/{order_id}/reschedule")
+async def reschedule_order(
+    order_id: str,
+    payload: OrderReschedulePayload,
+    db: Session = Depends(get_db),
+    _admin: AdminUser = Depends(get_current_admin),
+):
+    existing = _resolve_order_or_404(db, order_id)
+    try:
+        order = OrderService(db).reschedule_order(existing.id, payload.requested_datetime)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    await _safe_send_order_template(
+        db,
+        order,
+        "order_rescheduled",
+        [order.order_number, order.requested_datetime or ""],
+        f"Your BakeBridge order {order.order_number} has been rescheduled to {order.requested_datetime}.",
+    )
+    return _enrich_single_order(db, order)
+
+
+@router.post("/orders/{order_id}/pickup-reminder")
+async def send_pickup_reminder(
+    order_id: str,
+    db: Session = Depends(get_db),
+    _admin: AdminUser = Depends(get_current_admin),
+):
+    order = _resolve_order_or_404(db, order_id)
+    when = order.requested_datetime or "soon"
+    await _safe_send_order_template(
+        db,
+        order,
+        "pickup_reminder",
+        [order.order_number, when],
+        f"Reminder: Your BakeBridge order {order.order_number} is ready for pickup ({when}).",
+    )
+    return _enrich_single_order(db, order)
 
 
 @router.post("/orders/{order_id}/cancel")
-def cancel_order(order_id: int, db: Session = Depends(get_db), _admin: AdminUser = Depends(get_current_admin)):
+async def cancel_order(
+    order_id: str,
+    db: Session = Depends(get_db),
+    _admin: AdminUser = Depends(get_current_admin),
+):
+    existing = _resolve_order_or_404(db, order_id)
     try:
-        o = OrderService(db).cancel_order(order_id)
-        return {"id": o.id, "order_number": o.order_number, "order_status": o.order_status}
+        order = OrderService(db).cancel_order(existing.id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+    await _safe_send_order_template(
+        db,
+        order,
+        "order_cancelled",
+        [order.order_number, order.order_status],
+        f"Your BakeBridge order {order.order_number} has been cancelled.",
+    )
+    return _enrich_single_order(db, order)
 
 
 @router.get("/inventory")

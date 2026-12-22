@@ -9,7 +9,11 @@ import 'package:bakebridge_admin/features/auth/presentation/pages/reset_password
 import 'package:bakebridge_admin/features/auth/presentation/pages/verify_two_factor_page.dart';
 import 'package:bakebridge_admin/features/auth/presentation/providers/auth_provider.dart';
 import 'package:bakebridge_admin/features/auth/presentation/widgets/bakebridge_logo.dart';
+import 'package:bakebridge_admin/features/customers/presentation/pages/customers_page.dart';
 import 'package:bakebridge_admin/features/dashboard/presentation/pages/dashboard_page.dart';
+import 'package:bakebridge_admin/features/inquiries/presentation/pages/inquiries_page.dart';
+import 'package:bakebridge_admin/features/orders/presentation/pages/order_detail_page.dart';
+import 'package:bakebridge_admin/features/orders/presentation/pages/orders_page.dart';
 
 final appRouterProvider = Provider<GoRouter>((ref) {
   final notifier = AuthRouterNotifier(ref);
@@ -92,8 +96,32 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         path: '/dashboard',
         builder: (context, state) => const DashboardPage(),
       ),
+      GoRoute(
+        path: '/orders',
+        builder: (context, state) => const OrdersPage(),
+      ),
+      GoRoute(
+        path: '/orders/:orderNumber',
+        builder: (context, state) => OrderDetailPage(
+          orderNumber: state.pathParameters['orderNumber'] ?? '',
+        ),
+      ),
+      GoRoute(
+        path: '/customers',
+        builder: (context, state) => const CustomersPage(),
+      ),
+      GoRoute(
+        path: '/inquiries',
+        builder: (context, state) => const InquiriesPage(),
+      ),
     ],
-    errorBuilder: (context, state) => const LoginPage(),
+    errorBuilder: (context, state) {
+      final authState = ref.read(authControllerProvider);
+      if (authState.status == AuthStatus.authenticated) {
+        return const DashboardPage();
+      }
+      return const LoginPage();
+    },
   );
 });
 

@@ -1,9 +1,13 @@
+from decimal import Decimal
 import uuid
 from sqlalchemy.orm import Session
 
-from app.services.customer_service import normalize_phone
+from app.models.bakery import Order, OrderItem
+from app.models.custom_cake import CustomCakeRequest
+from app.services.customer_service import CustomerService, normalize_phone
 from app.services.order_service import OrderService
 from app.services.product_service import ProductService
+from app.utils.location import extract_delivery_line
 from app.utils.pricing import (
     DEFAULT_MAX_WEIGHT_G,
     DEFAULT_WEIGHT_STEP_G,
@@ -144,4 +148,88 @@ class MainBackendClient:
             return {"cancelled": False, "reason": str(exc)}
 
     async def create_order_from_custom_cake(self, request_code: str, payload: dict) -> dict:
-        return {"order_id": f"BB-C-{uuid.uuid4().hex[:6].upper()}", "status": "CONFIRMED", "request_code": request_code}
+        idempotency_key = f"custom:{request_code}"
+        existing = self.db.query(Order).filter(Order.idempotency_key == idempotency_key).first()
+        if existing:
+            return {
+                "order_id": existing.order_number,
+                "status": existing.order_status,
+                "final_total": float(existing.final_total),
+                "request_code": request_code,
+            }
+
+        req = (
+            self.db.query(CustomCakeRequest)
+            .filter(CustomCakeRequest.request_code == request_code)
+            .first()
+        )
+        raw_phone = payload.get("whatsapp_number") or (req.whatsapp_number if req else "")
+        if not raw_phone:
+            raise ValueError(f"Cannot create custom cake order for {request_code}: missing customer phone.")
+
+        raw_price = payload.get("quoted_price")
+        if raw_price is None and req is not None:
+            raw_price = req.quoted_price
+        quoted_price = Decimal(str(raw_price if raw_price is not None else 0)).quantize(Decimal("0.01"))
+        if quoted_price < 0:
+            raise ValueError("Quoted price cannot be negative.")
+
+        customer = CustomerService(self.db).get_or_create_by_phone(
+            raw_phone,
+            name=(req.customer_name if req else payload.get("customer_name")),
+        )
+        fulfilment_type = (req.fulfilment_type if req and req.fulfilment_type else payload.get("fulfilment_type") or "pickup")
+        delivery_address = None
+        if fulfilment_type == "delivery" and req and req.special_instructions:
+            delivery_address = extract_delivery_line(req.special_instructions) or req.special_instructions
+        elif fulfilment_type == "delivery":
+            delivery_address = payload.get("delivery_address")
+
+        requested_datetime = req.required_date if req else payload.get("requested_datetime")
+        flavour = (req.flavour if req else None) or ""
+        product_name = f"Custom Cake ({flavour})" if flavour else "Custom Cake"
+        selected_weight = (req.weight if req and req.weight else "Custom")[:40]
+
+        order_number = f"BB-C-{uuid.uuid4().hex[:6].upper()}"
+        order = Order(
+            order_number=order_number,
+            customer_id=customer.id,
+            total_quantity=1,
+            subtotal=quoted_price,
+            additional_charges=Decimal("0.00"),
+            discount=Decimal("0.00"),
+            final_total=quoted_price,
+            fulfilment_type=fulfilment_type,
+            delivery_address=delivery_address,
+            requested_datetime=requested_datetime,
+            payment_status="PAYMENT_PENDING",
+            order_status="CONFIRMED",
+            order_source="whatsapp",
+            idempotency_key=idempotency_key,
+        )
+        self.db.add(order)
+        self.db.flush()
+
+        item = OrderItem(
+            order_id=order.id,
+            product_id=None,
+            product_code="CUSTOM",
+            product_name_snapshot=product_name[:150],
+            selected_weight=selected_weight,
+            quantity=1,
+            unit_price_snapshot=quoted_price,
+            line_total=quoted_price,
+        )
+        self.db.add(item)
+        if req is not None:
+            req.main_backend_order_id = order.order_number
+            req.status = "ORDER_CREATED"
+        self.db.commit()
+        self.db.refresh(order)
+
+        return {
+            "order_id": order.order_number,
+            "status": order.order_status,
+            "final_total": float(order.final_total),
+            "request_code": request_code,
+        }

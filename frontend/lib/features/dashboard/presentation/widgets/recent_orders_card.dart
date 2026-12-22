@@ -9,10 +9,14 @@ class RecentOrdersCard extends StatelessWidget {
     super.key,
     required this.orders,
     required this.onOrderTap,
+    this.onViewAll,
+    this.onOpenOrder,
   });
 
   final List<RecentOrderRow> orders;
   final ValueChanged<String> onOrderTap;
+  final VoidCallback? onViewAll;
+  final ValueChanged<String>? onOpenOrder;
 
   @override
   Widget build(BuildContext context) {
@@ -52,8 +56,8 @@ class RecentOrdersCard extends StatelessWidget {
                 ],
               ),
               TextButton(
-                onPressed: () =>
-                    onOrderTap('Order Management page will connect next.'),
+                onPressed: onViewAll ??
+                    () => onOrderTap('Order Management page will connect next.'),
                 child: const Text('Open Orders'),
               ),
             ],
@@ -69,9 +73,15 @@ class RecentOrdersCard extends StatelessWidget {
                           padding: const EdgeInsets.only(bottom: 10),
                           child: _MobileOrderTile(
                             row: row,
-                            onTap: () => onOrderTap(
-                              'Order details for ${row.id} will connect to Supabase next.',
-                            ),
+                            onTap: () {
+                              if (onOpenOrder != null) {
+                                onOpenOrder!(row.id);
+                              } else {
+                                onOrderTap(
+                                  'Order details for ${row.id} will connect to Supabase next.',
+                                );
+                              }
+                            },
                           ),
                         ),
                       )
@@ -105,9 +115,15 @@ class RecentOrdersCard extends StatelessWidget {
                     ],
                     rows: orders.map((row) {
                       return DataRow(
-                        onSelectChanged: (_) => onOrderTap(
-                          'Order details for ${row.id} will connect to Supabase next.',
-                        ),
+                        onSelectChanged: (_) {
+                          if (onOpenOrder != null) {
+                            onOpenOrder!(row.id);
+                          } else {
+                            onOrderTap(
+                              'Order details for ${row.id} will connect to Supabase next.',
+                            );
+                          }
+                        },
                         cells: [
                           DataCell(
                             Text(
@@ -261,6 +277,10 @@ class _OrderStatusBadge extends StatelessWidget {
           BakeBridgeColors.background,
           BakeBridgeColors.text,
         ),
+      OrderStatus.completed => (
+          BakeBridgeColors.successSoft,
+          BakeBridgeColors.success,
+        ),
       OrderStatus.cancelled => (
           BakeBridgeColors.errorSoft,
           BakeBridgeColors.error,
@@ -304,6 +324,10 @@ class _PaymentBadge extends StatelessWidget {
       PaymentStatus.pending => (
           BakeBridgeColors.errorSoft,
           BakeBridgeColors.error,
+        ),
+      PaymentStatus.refunded => (
+          BakeBridgeColors.background,
+          BakeBridgeColors.textMuted,
         ),
     };
 

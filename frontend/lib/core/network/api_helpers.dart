@@ -1,0 +1,267 @@
+import 'package:dio/dio.dart';
+
+/// User-facing exception thrown by API repositories when a request fails.
+class ApiException implements Exception {
+  const ApiException(this.message, {this.statusCode});
+
+  final String message;
+  final int? statusCode;
+
+  @override
+  String toString() => message;
+}
+
+/// Converts a [DioException] into a clear user-facing [ApiException].
+ApiException mapApiDioError(
+  DioException error, {
+  String fallback = 'Request failed. Please try again.',
+}) {
+  final data = error.response?.data;
+  final statusCode = error.response?.statusCode;
+
+  if (data is Map<String, dynamic>) {
+    final detail = data['detail'];
+    if (detail is Map<String, dynamic> && detail['message'] != null) {
+      return ApiException(
+        detail['message'].toString(),
+        statusCode: statusCode,
+      );
+    }
+    if (detail is String && detail.trim().isNotEmpty) {
+      return ApiException(detail.trim(), statusCode: statusCode);
+    }
+    if (data['message'] is String && (data['message'] as String).isNotEmpty) {
+      return ApiException(
+        (data['message'] as String).trim(),
+        statusCode: statusCode,
+      );
+    }
+  }
+
+  if (error.type == DioExceptionType.connectionTimeout ||
+      error.type == DioExceptionType.sendTimeout ||
+      error.type == DioExceptionType.receiveTimeout ||
+      error.type == DioExceptionType.connectionError) {
+    return const ApiException(
+      'Unable to reach the BakeBridge API server. Please check your connection and try again.',
+    );
+  }
+
+  if (statusCode != null) {
+    return ApiException(
+      '$fallback (HTTP $statusCode)',
+      statusCode: statusCode,
+    );
+  }
+  return ApiException(fallback);
+}
+
+double parseJsonDouble(dynamic value, {double fallback = 0}) {
+  if (value == null) return fallback;
+  if (value is num) return value.toDouble();
+  return double.tryParse(value.toString().trim()) ?? fallback;
+}
+
+double? parseJsonNullableDouble(dynamic value) {
+  if (value == null) return null;
+  if (value is num) return value.toDouble();
+  final raw = value.toString().trim();
+  if (raw.isEmpty) return null;
+  return double.tryParse(raw);
+}
+
+int parseJsonInt(dynamic value, {int fallback = 0}) {
+  if (value == null) return fallback;
+  if (value is int) return value;
+  if (value is num) return value.round();
+  return int.tryParse(value.toString().trim()) ??
+      double.tryParse(value.toString().trim())?.round() ??
+      fallback;
+}
+
+int parseJsonColorHex(dynamic value, {int fallback = 0xFFFF8A00}) {
+  if (value == null) return fallback;
+  if (value is int) {
+    return value <= 0xFFFFFF ? (0xFF000000 | value) : value;
+  }
+  final raw = value.toString().trim();
+  if (raw.isEmpty) return fallback;
+  if (raw.startsWith('#')) {
+    final hex = raw.substring(1);
+    final parsed = int.tryParse(hex, radix: 16);
+    if (parsed == null) return fallback;
+    return hex.length <= 6 ? (0xFF000000 | parsed) : parsed;
+  }
+  if (raw.startsWith('0x') || raw.startsWith('0X')) {
+    final parsed = int.tryParse(raw.substring(2), radix: 16);
+    if (parsed == null) return fallback;
+    return parsed <= 0xFFFFFF ? (0xFF000000 | parsed) : parsed;
+  }
+  final parsedInt = int.tryParse(raw);
+  if (parsedInt != null) {
+    return parsedInt <= 0xFFFFFF ? (0xFF000000 | parsedInt) : parsedInt;
+  }
+  final parsedHex = int.tryParse(raw, radix: 16);
+  if (parsedHex != null) {
+    return raw.length <= 6 ? (0xFF000000 | parsedHex) : parsedHex;
+  }
+  return fallback;
+}
+
+const _monthNames = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
+String _formatTime12h(DateTime dt) {
+  final hour12 = dt.hour == 0 ? 12 : (dt.hour > 12 ? dt.hour - 12 : dt.hour);
+  final minute = dt.minute.toString().padLeft(2, '0');
+  final period = dt.hour >= 12 ? 'PM' : 'AM';
+  return '$hour12:$minute $period';
+}
+
+String _formatDayLabel(DateTime dt, DateTime now) {
+  final local = dt.toLocal();
+  final today = DateTime(now.year, now.month, now.day);
+  final target = DateTime(local.year, local.month, local.day);
+  final diff = target.difference(today).inDays;
+  if (diff == 0) return 'Today';
+  if (diff == 1) return 'Tomorrow';
+  if (diff == -1) return 'Yesterday';
+  return '${local.day} ${_monthNames[local.month - 1]}';
+}
+
+/// Formats an ISO-8601 timestamp like `"2026-12-22T14:14:00Z"` as `"22 Dec, 2:14 PM"`.
+/// Returns already-formatted non-ISO strings untouched.
+String formatIsoDateTime(dynamic value, {String fallback = '—'}) {
+  if (value == null) return fallback;
+  final raw = value.toString().trim();
+  if (raw.isEmpty) return fallback;
+  final parsed = DateTime.tryParse(raw);
+  if (parsed == null) return raw;
+  final local = parsed.toLocal();
+  return '${local.day} ${_monthNames[local.month - 1]}, ${_formatTime12h(local)}';
+}
+
+/// Formats an ISO-8601 timestamp into a concise relative string like `"8m ago"`.
+String formatIsoRelative(dynamic value, {DateTime? now, String fallback = '—'}) {
+  if (value == null) return fallback;
+  final raw = value.toString().trim();
+  if (raw.isEmpty) return fallback;
+  final parsed = DateTime.tryParse(raw);
+  if (parsed == null) return raw;
+  final local = parsed.toLocal();
+  final ref = (now ?? DateTime.now()).toLocal();
+  final diff = ref.difference(local);
+  if (diff.isNegative) {
+    return '${_formatDayLabel(local, ref)}, ${_formatTime12h(local)}';
+  }
+  if (diff.inSeconds < 60) return 'Just now';
+  if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
+  if (diff.inHours < 24) return '${diff.inHours}h ago';
+  if (diff.inDays == 1) return 'Yesterday';
+  if (diff.inDays < 7) return '${diff.inDays}d ago';
+  return '${local.day} ${_monthNames[local.month - 1]}';
+}
+
+/// Splits an ISO-8601 datetime into `(scheduledDate, scheduledSlot)`.
+(String, String) parseIsoDateAndSlot(dynamic value, {DateTime? now}) {
+  if (value == null) return ('TBD', 'Not set');
+  final raw = value.toString().trim();
+  if (raw.isEmpty) return ('TBD', 'Not set');
+  final parsed = DateTime.tryParse(raw);
+  if (parsed == null) {
+    final parts = raw.split('·').map((e) => e.trim()).toList();
+    if (parts.length >= 2) {
+      return (parts[0], parts.sublist(1).join(' · '));
+    }
+    return (raw, 'Scheduled');
+  }
+  final local = parsed.toLocal();
+  final dateLabel = _formatDayLabel(local, (now ?? DateTime.now()).toLocal());
+  return (dateLabel, _formatTime12h(local));
+}
+
+/// Converts a user-entered date & slot into an ISO-8601 string when possible,
+/// otherwise returns the trimmed combined string.
+String buildRequestedDateTimePayload({
+  required String scheduledDate,
+  required String scheduledSlot,
+  String? fallbackIso,
+}) {
+  final dateText = scheduledDate.trim();
+  final slotText = scheduledSlot.trim();
+
+  // Direct ISO string entered by user
+  final directDate = DateTime.tryParse(dateText);
+  if (directDate != null) {
+    return directDate.toUtc().toIso8601String();
+  }
+
+  final now = DateTime.now();
+  DateTime? baseDate;
+  final lowerDate = dateText.toLowerCase();
+  if (lowerDate == 'today') {
+    baseDate = DateTime(now.year, now.month, now.day);
+  } else if (lowerDate == 'tomorrow') {
+    baseDate = DateTime(now.year, now.month, now.day + 1);
+  } else {
+    final match = RegExp(r'^(\d{1,2})\s+([A-Za-z]{3,})').firstMatch(dateText);
+    if (match != null) {
+      final day = int.tryParse(match.group(1)!);
+      final monStr = match.group(2)!.substring(0, 3).toLowerCase();
+      final monIdx = _monthNames.indexWhere((m) => m.toLowerCase() == monStr);
+      if (day != null && monIdx >= 0) {
+        baseDate = DateTime(now.year, monIdx + 1, day);
+      }
+    }
+  }
+
+  if (baseDate != null) {
+    final timeMatch =
+        RegExp(r'(\d{1,2})(?::(\d{2}))?\s*(am|pm)?', caseSensitive: false)
+            .firstMatch(slotText);
+    var hour = 12;
+    var minute = 0;
+    if (timeMatch != null) {
+      hour = int.tryParse(timeMatch.group(1)!) ?? 12;
+      minute = int.tryParse(timeMatch.group(2) ?? '0') ?? 0;
+      final period = timeMatch.group(3)?.toLowerCase();
+      if (period == 'pm' && hour < 12) hour += 12;
+      if (period == 'am' && hour == 12) hour = 0;
+    }
+    return DateTime(baseDate.year, baseDate.month, baseDate.day, hour, minute)
+        .toUtc()
+        .toIso8601String();
+  }
+
+  if (slotText.isEmpty) return fallbackIso ?? dateText;
+  return '$dateText · $slotText';
+}
+
+List<Map<String, dynamic>> parseJsonMapList(dynamic value) {
+  if (value is! List) return const [];
+  return value
+      .whereType<Map>()
+      .map((item) => Map<String, dynamic>.from(item))
+      .toList();
+}
+
+List<String> parseJsonStringList(dynamic value) {
+  if (value is! List) return const [];
+  return value
+      .where((item) => item != null)
+      .map((item) => item.toString())
+      .where((s) => s.trim().isNotEmpty)
+      .toList();
+}

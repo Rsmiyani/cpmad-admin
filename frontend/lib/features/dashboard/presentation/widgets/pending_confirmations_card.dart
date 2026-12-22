@@ -10,11 +10,15 @@ class PendingConfirmationsCard extends StatelessWidget {
     required this.orders,
     required this.totalPendingCount,
     required this.onActionTap,
+    this.onViewAll,
+    this.onOpenOrder,
   });
 
   final List<PendingOrderItem> orders;
   final int totalPendingCount;
   final ValueChanged<String> onActionTap;
+  final VoidCallback? onViewAll;
+  final ValueChanged<String>? onOpenOrder;
 
   @override
   Widget build(BuildContext context) {
@@ -77,8 +81,8 @@ class PendingConfirmationsCard extends StatelessWidget {
                 ),
               ),
               TextButton(
-                onPressed: () =>
-                    onActionTap('Full Orders queue will connect to Supabase next.'),
+                onPressed: onViewAll ??
+                    () => onActionTap('Full Orders queue will connect to Supabase next.'),
                 child: const Text('View All'),
               ),
             ],
@@ -158,9 +162,15 @@ class PendingConfirmationsCard extends StatelessWidget {
                         ),
                         const SizedBox(width: 12),
                         OutlinedButton(
-                          onPressed: () => onActionTap(
-                            'Order details for ${order.id} will connect to Supabase next.',
-                          ),
+                          onPressed: () {
+                            if (onOpenOrder != null) {
+                              onOpenOrder!(order.id);
+                            } else {
+                              onActionTap(
+                                'Order details for ${order.id} will connect to Supabase next.',
+                              );
+                            }
+                          },
                           style: OutlinedButton.styleFrom(
                             minimumSize: const Size(0, 38),
                             padding: const EdgeInsets.symmetric(horizontal: 12),

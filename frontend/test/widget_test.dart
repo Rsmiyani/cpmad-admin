@@ -11,6 +11,14 @@ import 'package:bakebridge_admin/features/auth/data/auth_repository.dart';
 import 'package:bakebridge_admin/features/auth/data/models/admin_user.dart';
 import 'package:bakebridge_admin/features/auth/presentation/providers/auth_provider.dart';
 import 'package:bakebridge_admin/features/auth/presentation/widgets/login_slider_section.dart';
+import 'package:bakebridge_admin/features/customers/data/customers_repository.dart';
+import 'package:bakebridge_admin/features/customers/presentation/providers/customers_provider.dart';
+import 'package:bakebridge_admin/features/dashboard/data/dashboard_overview_repository.dart';
+import 'package:bakebridge_admin/features/dashboard/presentation/providers/dashboard_overview_provider.dart';
+import 'package:bakebridge_admin/features/inquiries/data/inquiries_repository.dart';
+import 'package:bakebridge_admin/features/inquiries/presentation/providers/inquiries_provider.dart';
+import 'package:bakebridge_admin/features/orders/data/orders_repository.dart';
+import 'package:bakebridge_admin/features/orders/presentation/providers/orders_provider.dart';
 
 class FakeAuthRepository implements AuthRepository {
   FakeAuthRepository({
@@ -155,6 +163,13 @@ Widget _buildTestApp(FakeAuthRepository repo) {
   return ProviderScope(
     overrides: [
       authRepositoryProvider.overrideWithValue(repo),
+      dashboardOverviewRepositoryProvider
+          .overrideWithValue(const SampleDashboardOverviewRepository()),
+      ordersRepositoryProvider.overrideWithValue(SampleOrdersRepository()),
+      customersRepositoryProvider
+          .overrideWithValue(const SampleCustomersRepository()),
+      inquiriesRepositoryProvider
+          .overrideWithValue(SampleInquiriesRepository()),
     ],
     child: Consumer(
       builder: (context, ref, _) {

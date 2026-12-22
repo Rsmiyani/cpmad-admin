@@ -23,6 +23,13 @@ ALLOWED_TRANSITIONS: dict[str, set[str]] = {
     "CANCELLED": set(),
 }
 
+ALLOWED_PAYMENT_STATUSES: set[str] = {
+    "PAYMENT_PENDING",
+    "PARTIAL",
+    "PAID",
+    "REFUNDED",
+}
+
 
 class OrderService:
     def __init__(self, db: Session):
@@ -43,6 +50,16 @@ class OrderService:
             .filter(Order.order_number == order_number.strip().upper())
             .first()
         )
+
+    def get_by_ref(self, order_ref: str | int) -> Order | None:
+        ref = str(order_ref).strip()
+        if not ref:
+            return None
+        if ref.isdigit():
+            by_id = self.get_by_id(int(ref))
+            if by_id:
+                return by_id
+        return self.get_by_order_number(ref)
 
     def create_order(
         self,
@@ -192,6 +209,26 @@ class OrderService:
             self.db.rollback()
             raise
 
+    def _restore_order_stock(self, order: Order) -> None:
+        for item in order.items:
+            if not item.product_id:
+                continue
+            variant = (
+                self.db.query(ProductVariant)
+                .filter(
+                    ProductVariant.product_id == item.product_id,
+                    ProductVariant.weight == item.selected_weight,
+                )
+                .first()
+            )
+            if variant and not variant.is_made_to_order:
+                self.inventory.adjust_stock(
+                    variant.id,
+                    item.quantity,
+                    f"Order {order.order_number} cancelled stock restore",
+                    commit=False,
+                )
+
     def update_status(self, order_id: int, new_status: str) -> Order:
         order = self.get_by_id(order_id)
         if not order:
@@ -199,7 +236,59 @@ class OrderService:
         target = new_status.strip().upper()
         if target not in ALLOWED_TRANSITIONS.get(order.order_status, set()):
             raise ValueError(f"Invalid transition from {order.order_status} to {target}.")
+        if target == "CANCELLED" and order.order_status != "CANCELLED":
+            self._restore_order_stock(order)
         order.order_status = target
+        self.db.commit()
+        self.db.refresh(order)
+        return order
+
+    def update_payment_status(self, order_id: int, payment_status: str) -> Order:
+        order = self.get_by_id(order_id)
+        if not order:
+            raise ValueError("Order not found.")
+        target = payment_status.strip().upper()
+        if target not in ALLOWED_PAYMENT_STATUSES:
+            raise ValueError(
+                f"Invalid payment status '{payment_status}'. Allowed: {', '.join(sorted(ALLOWED_PAYMENT_STATUSES))}."
+            )
+        order.payment_status = target
+        self.db.commit()
+        self.db.refresh(order)
+        return order
+
+    def modify_order(
+        self,
+        order_id: int,
+        *,
+        final_total: float | None = None,
+        requested_datetime: str | None = None,
+        delivery_address: str | None = None,
+    ) -> Order:
+        order = self.get_by_id(order_id)
+        if not order:
+            raise ValueError("Order not found.")
+        if final_total is not None:
+            new_total = Decimal(str(final_total)).quantize(Decimal("0.01"))
+            if new_total < 0:
+                raise ValueError("final_total must be >= 0.")
+            order.final_total = new_total
+        if requested_datetime is not None:
+            order.requested_datetime = requested_datetime.strip() or None
+        if delivery_address is not None:
+            order.delivery_address = delivery_address.strip() or None
+        self.db.commit()
+        self.db.refresh(order)
+        return order
+
+    def reschedule_order(self, order_id: int, requested_datetime: str) -> Order:
+        order = self.get_by_id(order_id)
+        if not order:
+            raise ValueError("Order not found.")
+        cleaned = (requested_datetime or "").strip()
+        if not cleaned:
+            raise ValueError("requested_datetime is required.")
+        order.requested_datetime = cleaned
         self.db.commit()
         self.db.refresh(order)
         return order

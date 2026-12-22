@@ -70,7 +70,6 @@ async def notify_order_status_changed(payload: OrderStatusChangedPayload, db: Se
         "PREPARING": "order_preparing",
         "READY": "order_ready",
         "DISPATCHED": "order_dispatched",
-        "COMPLETED": "order_delivered",
         "CANCELLED": "order_cancelled",
     }
     tpl_name = template_map.get(payload.new_status.upper(), "order_confirmation")

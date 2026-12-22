@@ -406,8 +406,10 @@ class AuthController extends StateNotifier<AppAuthState> {
 
 class AuthRouterNotifier extends ChangeNotifier {
   AuthRouterNotifier(Ref ref) {
-    ref.listen<AppAuthState>(authControllerProvider, (_, _) {
-      notifyListeners();
+    ref.listen<AppAuthState>(authControllerProvider, (prev, next) {
+      if (prev?.status != next.status) {
+        notifyListeners();
+      }
     });
   }
 }

@@ -192,11 +192,7 @@ class ConversationFlow:
                 )
                 return
             context["selected_weight"] = matched
-            self._set_state(conv, "SELECT_QUANTITY", context)
-            await self.wa.send_text(
-                phone,
-                f"You selected *{product['name']}* ({matched['weight']}, ₹{matched['price']:.2f}).\nHow many would you like?",
-            )
+            await self._prompt_quantity(phone, conv, context, product["name"], matched["weight"], matched["price"])
             return
 
         if conv.state == "BROWSE_PRODUCTS" and reply_id and reply_id.startswith("prod_"):
@@ -223,11 +219,7 @@ class ConversationFlow:
                     "weight": v["weight"],
                     "price": v["price"],
                 }
-                self._set_state(conv, "SELECT_QUANTITY", context)
-                await self.wa.send_text(
-                    phone,
-                    f"You selected *{product['name']}* ({v['weight']}, ₹{v['price']:.2f}).\nHow many would you like?",
-                )
+                await self._prompt_quantity(phone, conv, context, product["name"], v["weight"], v["price"])
                 return
 
             self._set_state(conv, "SELECT_VARIANT", context)
@@ -278,105 +270,40 @@ class ConversationFlow:
                 "weight": matched["weight"],
                 "price": matched["price"],
             }
-            self._set_state(conv, "SELECT_QUANTITY", context)
-            await self.wa.send_text(
-                phone,
-                f"You selected *{product['name']}* ({matched['weight']}, ₹{matched['price']:.2f}).\nHow many would you like?",
-            )
+            await self._prompt_quantity(phone, conv, context, product["name"], matched["weight"], matched["price"])
             return
 
-        if conv.state == "SELECT_QUANTITY" and text:
-            qty = validate_positive_quantity(text)
-            if not qty:
-                await self.wa.send_text(phone, "Please enter a valid quantity (1 to 50).")
+        if conv.state == "SELECT_QUANTITY":
+            if reply_id == "qty_1":
+                await self._add_quantity_to_cart(phone, conv, context, 1)
                 return
-            prod_ctx = context.get("selected_product") or {}
-            product = await self.backend.get_product(prod_ctx.get("id")) if prod_ctx.get("id") else None
-            if not product or not product.get("available"):
-                await self.wa.send_text(phone, "Sorry, that item is no longer available.")
-                await self._send_main_menu(phone, conv)
-                return
-
-            cart = context.get("cart", [])
-            if product.get("is_catalogue_item"):
-                wt_ctx = context.get("selected_weight") or {}
-                matched = next(
-                    (o for o in (product.get("weight_options") or []) if o["weight_g"] == wt_ctx.get("weight_g")),
-                    None,
-                )
-                if not matched:
-                    await self.wa.send_text(phone, "Selected weight is no longer available. Please choose again.")
-                    await self._send_catalogue_pdf(phone, conv)
-                    return
-                existing_item = next(
-                    (
-                        i for i in cart
-                        if i.get("product_id") == product["id"]
-                        and i.get("selected_weight_g") == matched["weight_g"]
-                    ),
-                    None,
-                )
-                if existing_item:
-                    existing_item["quantity"] += qty
-                else:
-                    cart.append({
-                        "product_id": product["id"],
-                        "product_code": product["product_code"],
-                        "is_catalogue_item": True,
-                        "selected_weight_g": matched["weight_g"],
-                        "weight": matched["weight"],
-                        "name": product["name"],
-                        "quantity": qty,
-                    })
-                context["cart"] = cart
-                context.pop("selected_product", None)
-                context.pop("selected_weight", None)
-                self._set_state(conv, "SELECT_FULFILLMENT", context)
-                await self.wa.send_buttons(
+            if reply_id == "qty_more":
+                self._set_state(conv, "SELECT_QUANTITY_CUSTOM", context)
+                await self.wa.send_text(
                     phone,
-                    f"Added {qty} x {product['name']} ({matched['weight']}, ₹{matched['price']:.2f} each) to your cart.\n\nWould you like to add more items or proceed?",
-                    [("add_more", "Add More"), ("checkout_pickup", "Pickup"), ("checkout_delivery", "Home Delivery")],
+                    "Please enter the quantity you would like (between *2 and 50*):",
                 )
                 return
-
-            var_ctx = context.get("selected_variant") or {}
-            variants = self._priced_available_variants(product)
-            live_variant = next((v for v in variants if v["id"] == var_ctx.get("id")), None)
-            if not live_variant:
-                await self.wa.send_text(phone, "Sorry, that item is no longer available.")
-                await self._send_main_menu(phone, conv)
+            if text:
+                qty = validate_positive_quantity(text)
+                if not qty:
+                    await self.wa.send_text(
+                        phone,
+                        "Please tap *1* or *More* above (or enter a valid quantity from 1 to 50).",
+                    )
+                    return
+                await self._add_quantity_to_cart(phone, conv, context, qty)
                 return
 
-            existing_item = next(
-                (i for i in cart if i.get("product_id") == product["id"] and i.get("variant_id") == live_variant["id"]),
-                None,
-            )
-            combined_qty = (existing_item["quantity"] if existing_item else 0) + qty
-            ok, stock_msg = self._check_variant_stock(live_variant, combined_qty)
-            if not ok:
-                await self.wa.send_text(phone, stock_msg)
+        if conv.state == "SELECT_QUANTITY_CUSTOM" and text:
+            qty = validate_positive_quantity(text)
+            if not qty or qty < 2:
+                await self.wa.send_text(
+                    phone,
+                    "Please enter a valid quantity between *2 and 50*, or type *menu* to cancel.",
+                )
                 return
-
-            if existing_item:
-                existing_item["quantity"] = combined_qty
-            else:
-                cart.append({
-                    "product_id": product["id"],
-                    "product_code": product["product_code"],
-                    "variant_id": live_variant["id"],
-                    "weight": live_variant["weight"],
-                    "name": product["name"],
-                    "quantity": qty,
-                })
-            context["cart"] = cart
-            context.pop("selected_product", None)
-            context.pop("selected_variant", None)
-            self._set_state(conv, "SELECT_FULFILLMENT", context)
-            await self.wa.send_buttons(
-                phone,
-                f"Added {qty} x {product['name']} ({live_variant['weight']}) to your cart.\n\nWould you like to add more items or proceed?",
-                [("add_more", "Add More"), ("checkout_pickup", "Pickup"), ("checkout_delivery", "Home Delivery")],
-            )
+            await self._add_quantity_to_cart(phone, conv, context, qty)
             return
 
         if conv.state == "SELECT_FULFILLMENT":
@@ -924,7 +851,8 @@ class ConversationFlow:
             "ENTER_CAKE_CODE": "Please reply with a cake code from the catalogue (e.g., *GK-01*), or type *menu* to go back.",
             "SELECT_WEIGHT": "Please choose a weight from the options above, or type *menu* to cancel.",
             "SELECT_VARIANT": "Please select a weight from the options above, or type *menu* to cancel.",
-            "SELECT_QUANTITY": "Please enter a valid quantity (1 to 50), or type *menu* to cancel.",
+            "SELECT_QUANTITY": "Please tap *1* or *More* above to choose your quantity, or type *menu* to cancel.",
+            "SELECT_QUANTITY_CUSTOM": "Please enter a valid quantity between *2 and 50*, or type *menu* to cancel.",
             "SELECT_FULFILLMENT": "Please tap *Add More*, *Pickup*, or *Home Delivery* above to continue, or type *menu* to cancel.",
             "AWAITING_CONFIRMATION": "Please tap *Confirm Order* or *Cancel* above to continue, or type *menu* to start over.",
             "CUSTOM_CAKE_WEIGHT": "Please tap *Choose Weight* above to pick your cake weight, or type *menu* to cancel.",
@@ -999,8 +927,7 @@ class ConversationFlow:
             if len(variants) == 1:
                 v = variants[0]
                 context["selected_variant"] = {"id": v["id"], "weight": v["weight"], "price": v["price"]}
-                self._set_state(conv, "SELECT_QUANTITY", context)
-                await self.wa.send_text(phone, f"You selected *{product['name']}* ({v['weight']}, ₹{v['price']:.2f}).\nHow many would you like?")
+                await self._prompt_quantity(phone, conv, context, product["name"], v["weight"], v["price"])
                 return
             self._set_state(conv, "SELECT_VARIANT", context)
             await self.wa.send_buttons(
@@ -1029,12 +956,14 @@ class ConversationFlow:
         if len(options) == 1:
             opt = options[0]
             context["selected_weight"] = opt
-            self._set_state(conv, "SELECT_QUANTITY", context)
-            await self.wa.send_text(
+            await self._prompt_quantity(
                 phone,
-                f"You selected *{product['name']}* ({opt['weight']}, ₹{opt['price']:.2f}).\n"
-                f"Minimum weight is {product['min_weight']}.\n\n"
-                "How many would you like?",
+                conv,
+                context,
+                product["name"],
+                opt["weight"],
+                opt["price"],
+                extra_line=f"\nMinimum weight is {product['min_weight']}.",
             )
             return
 
@@ -1096,6 +1025,119 @@ class ConversationFlow:
             body="Select a cake below, or browse our full PDF catalogue:",
             button_label="View Products",
             sections=[{"title": "Available Items", "rows": rows}],
+        )
+
+    async def _prompt_quantity(
+        self,
+        phone: str,
+        conv: Conversation,
+        context: dict,
+        product_name: str,
+        weight_label: str,
+        price: float,
+        *,
+        extra_line: str = "",
+    ) -> None:
+        self._set_state(conv, "SELECT_QUANTITY", context)
+        await self.wa.send_buttons(
+            phone,
+            f"You selected *{product_name}* ({weight_label}, ₹{price:.2f}).{extra_line}\n\nHow many would you like?",
+            [("qty_1", "1"), ("qty_more", "More")],
+        )
+
+    async def _add_quantity_to_cart(
+        self,
+        phone: str,
+        conv: Conversation,
+        context: dict,
+        qty: int,
+    ) -> None:
+        prod_ctx = context.get("selected_product") or {}
+        product = await self.backend.get_product(prod_ctx.get("id")) if prod_ctx.get("id") else None
+        if not product or not product.get("available"):
+            await self.wa.send_text(phone, "Sorry, that item is no longer available.")
+            await self._send_main_menu(phone, conv)
+            return
+
+        cart = context.get("cart", [])
+        if product.get("is_catalogue_item"):
+            wt_ctx = context.get("selected_weight") or {}
+            matched = next(
+                (o for o in (product.get("weight_options") or []) if o["weight_g"] == wt_ctx.get("weight_g")),
+                None,
+            )
+            if not matched:
+                await self.wa.send_text(phone, "Selected weight is no longer available. Please choose again.")
+                await self._send_catalogue_pdf(phone, conv)
+                return
+            existing_item = next(
+                (
+                    i for i in cart
+                    if i.get("product_id") == product["id"]
+                    and i.get("selected_weight_g") == matched["weight_g"]
+                ),
+                None,
+            )
+            if existing_item:
+                existing_item["quantity"] += qty
+            else:
+                cart.append({
+                    "product_id": product["id"],
+                    "product_code": product["product_code"],
+                    "is_catalogue_item": True,
+                    "selected_weight_g": matched["weight_g"],
+                    "weight": matched["weight"],
+                    "name": product["name"],
+                    "quantity": qty,
+                })
+            context["cart"] = cart
+            context.pop("selected_product", None)
+            context.pop("selected_weight", None)
+            self._set_state(conv, "SELECT_FULFILLMENT", context)
+            await self.wa.send_buttons(
+                phone,
+                f"Added {qty} x {product['name']} ({matched['weight']}, ₹{matched['price']:.2f} each) to your cart.\n\nWould you like to add more items or proceed?",
+                [("add_more", "Add More"), ("checkout_pickup", "Pickup"), ("checkout_delivery", "Home Delivery")],
+            )
+            return
+
+        var_ctx = context.get("selected_variant") or {}
+        variants = self._priced_available_variants(product)
+        live_variant = next((v for v in variants if v["id"] == var_ctx.get("id")), None)
+        if not live_variant:
+            await self.wa.send_text(phone, "Sorry, that item is no longer available.")
+            await self._send_main_menu(phone, conv)
+            return
+
+        existing_item = next(
+            (i for i in cart if i.get("product_id") == product["id"] and i.get("variant_id") == live_variant["id"]),
+            None,
+        )
+        combined_qty = (existing_item["quantity"] if existing_item else 0) + qty
+        ok, stock_msg = self._check_variant_stock(live_variant, combined_qty)
+        if not ok:
+            await self.wa.send_text(phone, stock_msg)
+            return
+
+        if existing_item:
+            existing_item["quantity"] = combined_qty
+        else:
+            cart.append({
+                "product_id": product["id"],
+                "product_code": product["product_code"],
+                "variant_id": live_variant["id"],
+                "weight": live_variant["weight"],
+                "name": product["name"],
+                "quantity": qty,
+            })
+        context["cart"] = cart
+        context.pop("selected_product", None)
+        context.pop("selected_variant", None)
+        self._set_state(conv, "SELECT_FULFILLMENT", context)
+        await self.wa.send_buttons(
+            phone,
+            f"Added {qty} x {product['name']} ({live_variant['weight']}) to your cart.\n\nWould you like to add more items or proceed?",
+            [("add_more", "Add More"), ("checkout_pickup", "Pickup"), ("checkout_delivery", "Home Delivery")],
         )
 
     @classmethod

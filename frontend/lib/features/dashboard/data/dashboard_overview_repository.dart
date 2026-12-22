@@ -1,11 +1,37 @@
+import 'package:dio/dio.dart';
+
+import 'package:bakebridge_admin/core/network/api_client.dart';
+import 'package:bakebridge_admin/core/network/api_helpers.dart';
 import 'package:bakebridge_admin/features/dashboard/data/models/dashboard_overview.dart';
 
 abstract class DashboardOverviewRepository {
   Future<DashboardOverviewData> fetchOverview(TimeRangeFilter range);
 }
 
-/// Temporary sample repository for Dashboard Overview UI preview.
-/// Replace with Supabase / FastAPI implementation in the next phase.
+class ApiDashboardOverviewRepository implements DashboardOverviewRepository {
+  const ApiDashboardOverviewRepository(this._apiClient);
+
+  final ApiClient _apiClient;
+
+  @override
+  Future<DashboardOverviewData> fetchOverview(TimeRangeFilter range) async {
+    try {
+      final response = await _apiClient.dio.get<Map<String, dynamic>>(
+        '/api/v1/dashboard/overview',
+        queryParameters: {'range': range.name},
+      );
+      final data = response.data;
+      if (data == null) {
+        throw const ApiException('Empty dashboard overview response.');
+      }
+      return DashboardOverviewData.fromJson(data);
+    } on DioException catch (e) {
+      throw mapApiDioError(e, fallback: 'Unable to load dashboard overview.');
+    }
+  }
+}
+
+/// Sample repository kept strictly for widget tests and local preview overrides.
 class SampleDashboardOverviewRepository implements DashboardOverviewRepository {
   const SampleDashboardOverviewRepository();
 

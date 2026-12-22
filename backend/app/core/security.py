@@ -104,6 +104,14 @@ def verify_supabase_jwt(token: str, settings: Settings) -> AuthenticatedTokenPay
         raise _auth_exception("token_expired", "Your session has expired. Please sign in again.") from exc
     except InvalidTokenError as exc:
         raise _auth_exception("invalid_token", "Invalid authentication token.") from exc
+    except jwt.PyJWKClientError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "auth_provider_unavailable",
+                "message": "Authentication verification service is temporarily unavailable. Please retry.",
+            },
+        ) from exc
     except HTTPException:
         raise
     except Exception as exc:

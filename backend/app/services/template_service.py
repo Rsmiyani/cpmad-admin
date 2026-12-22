@@ -5,13 +5,18 @@ from app.models.conversation import Customer
 from app.services.whatsapp_client import WhatsAppClient
 
 TEMPLATE_REGISTRY: dict[str, dict] = {
+    "order_received": {"approved": True, "language": "en"},
     "order_confirmation": {"approved": True, "language": "en"},
-    "order_ready": {"approved": True, "language": "en"},
+    "payment_pending": {"approved": True, "language": "en"},
+    "payment_received": {"approved": True, "language": "en"},
     "order_preparing": {"approved": True, "language": "en"},
+    "order_ready": {"approved": True, "language": "en"},
+    "pickup_reminder": {"approved": True, "language": "en"},
     "order_dispatched": {"approved": True, "language": "en"},
+    "order_modified": {"approved": True, "language": "en"},
+    "order_rescheduled": {"approved": True, "language": "en"},
     "order_cancelled": {"approved": True, "language": "en"},
-    "cake_design_approval": {"approved": True, "language": "en"},
-    "order_delivered": {"approved": True, "language": "en"},
+    "refund_processed": {"approved": True, "language": "en"},
 }
 
 
