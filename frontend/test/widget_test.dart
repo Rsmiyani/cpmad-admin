@@ -436,4 +436,42 @@ void main() {
       findsOneWidget,
     );
   });
+
+  testWidgets('Sidebar omits WhatsApp Logs/Settings and toggles collapse cleanly',
+      (tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final repo = FakeAuthRepository(
+      initialAdmin: AdminUser(
+        id: '11111111-1111-1111-1111-111111111111',
+        email: 'owner@bakebridge.shop',
+        fullName: 'BakeBridge Owner',
+        role: 'super_admin',
+        isActive: true,
+        lastLoginAt: DateTime(2026, 12, 22, 14, 0),
+        createdAt: DateTime(2026, 1, 1),
+      ),
+    );
+    addTearDown(repo.dispose);
+
+    await tester.pumpWidget(_buildTestApp(repo));
+    await tester.pumpAndSettle();
+
+    expect(find.text('WhatsApp Logs'), findsNothing);
+    expect(find.text('Settings'), findsNothing);
+    expect(find.text('ADMIN PORTAL'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('sidebar_toggle_button')));
+    await tester.pumpAndSettle();
+    expect(find.text('ADMIN PORTAL'), findsNothing);
+    expect(find.byTooltip('Expand sidebar'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.byKey(const Key('sidebar_toggle_button')));
+    await tester.pumpAndSettle();
+    expect(find.text('ADMIN PORTAL'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }

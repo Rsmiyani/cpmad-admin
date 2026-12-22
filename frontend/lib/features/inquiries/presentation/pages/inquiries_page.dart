@@ -151,7 +151,6 @@ class _InquiriesPageState extends ConsumerState<InquiriesPage> {
       activeSection: AdminNavSection.inquiries,
       pageTitle: 'Inquiries',
       pageSubtitle: 'Custom cake quote requests & WhatsApp support tickets',
-      headerBadgeText: 'Live Data',
       headerActions: [
         IconButton(
           key: const Key('inquiries_refresh_button'),

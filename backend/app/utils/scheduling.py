@@ -279,3 +279,109 @@ def validate_order_datetime(
         )
 
     return True, format_slot_label(candidate, now=base)
+
+
+TIME_SLOTS: tuple[tuple[str, int, int, str], ...] = (
+    ("slot_09_11", 9, 11, "9 AM – 11 AM"),
+    ("slot_11_13", 11, 13, "11 AM – 1 PM"),
+    ("slot_13_15", 13, 15, "1 PM – 3 PM"),
+    ("slot_15_17", 15, 17, "3 PM – 5 PM"),
+    ("slot_17_19", 17, 19, "5 PM – 7 PM"),
+    ("slot_19_21", 19, 21, "7 PM – 9 PM"),
+    ("slot_21_22", 21, 22, "9 PM – 10 PM"),
+)
+_TIME_SLOT_LABELS: dict[str, str] = {slot_id: label for slot_id, _, _, label in TIME_SLOTS}
+
+
+def get_available_time_slots(
+    target_date: date,
+    *,
+    now: datetime | None = None,
+    min_lead: timedelta = MIN_PREP_LEAD_TIME,
+) -> list[tuple[str, str]]:
+    """Return available (slot_id, label) pairs for target_date respecting 2-hr prep lead time."""
+    base = now.astimezone(IST) if now else now_ist()
+    if target_date < base.date():
+        return []
+    if target_date > base.date():
+        return [(slot_id, label) for slot_id, _, _, label in TIME_SLOTS]
+
+    min_allowed = base + min_lead
+    available: list[tuple[str, str]] = []
+    for slot_id, start_h, _, label in TIME_SLOTS:
+        slot_start = datetime(
+            target_date.year, target_date.month, target_date.day, start_h, 0, tzinfo=IST
+        )
+        if slot_start >= min_allowed:
+            available.append((slot_id, label))
+    return available
+
+
+def get_available_date_options(
+    *,
+    now: datetime | None = None,
+    days: int = 7,
+    min_lead: timedelta = MIN_PREP_LEAD_TIME,
+) -> list[tuple[str, str, str]]:
+    """Return up to `days` selectable dates as (iso_id, title, description).
+
+    Automatically skips Today if no time slot remains that satisfies `min_lead`.
+    """
+    base = now.astimezone(IST) if now else now_ist()
+    today = base.date()
+    start_offset = 0 if get_available_time_slots(today, now=base, min_lead=min_lead) else 1
+
+    options: list[tuple[str, str, str]] = []
+    for offset in range(start_offset, start_offset + days):
+        d = today + timedelta(days=offset)
+        iso_id = f"date_{d.isoformat()}"
+        if d == today:
+            title = "Today"
+            desc = d.strftime("%a, %d %b %Y")
+        elif d == today + timedelta(days=1):
+            title = "Tomorrow"
+            desc = d.strftime("%a, %d %b %Y")
+        else:
+            title = d.strftime("%a, %d %b")
+            desc = d.strftime("%d %B %Y")
+        options.append((iso_id, title, desc))
+    return options
+
+
+def get_slot_label(slot_id: str) -> str | None:
+    return _TIME_SLOT_LABELS.get(slot_id)
+
+
+def format_date_slot_label(target_date: date, slot_label: str) -> str:
+    """Consistent order schedule format for Admin Dashboard & WhatsApp templates."""
+    return f"{target_date.day} {target_date.strftime('%b')}, {slot_label}"
+
+
+def parse_date_only(
+    raw_text: str,
+    *,
+    now: datetime | None = None,
+    min_lead: timedelta = MIN_PREP_LEAD_TIME,
+) -> tuple[bool, date | str]:
+    """Parse a date-only entry from the 'Other Date' prompt."""
+    base = now.astimezone(IST) if now else now_ist()
+    text = (raw_text or "").strip()
+    if not text:
+        return False, "Please enter a valid date (for example, *5 Jan* or *12/01*)."
+
+    parsed_date, has_explicit = _extract_date(text, base)
+    if not has_explicit or parsed_date is None:
+        return False, "Please enter a valid date (for example, *5 Jan* or *12/01*)."
+
+    if parsed_date < base.date():
+        return False, "That date is in the past. Please enter today or a future date (e.g., *5 Jan*)."
+
+    if not get_available_time_slots(parsed_date, now=base, min_lead=min_lead):
+        tomorrow = base.date() + timedelta(days=1)
+        return (
+            False,
+            f"No time slots remain today (we need *2 hours* prep time before *10:00 PM*).\n"
+            f"Please enter *{tomorrow.day} {tomorrow.strftime('%b')}* or a later date.",
+        )
+
+    return True, parsed_date

@@ -1,9 +1,14 @@
-from datetime import datetime
+from datetime import date, datetime
 
 from app.utils.scheduling import (
     IST,
+    TIME_SLOTS,
+    format_date_slot_label,
     format_slot_label,
+    get_available_date_options,
+    get_available_time_slots,
     get_earliest_order_time,
+    parse_date_only,
     validate_order_datetime,
 )
 
@@ -99,3 +104,62 @@ def test_bare_time_midnight_rollover_and_service_hours():
     # Late afternoon 8:30 PM -> +2h is 10:30 PM -> earliest snaps to Tomorrow, 9 AM
     evening = datetime(2026, 12, 23, 20, 30, tzinfo=IST)
     assert format_slot_label(get_earliest_order_time(evening), now=evening) == "Tomorrow, 9 AM"
+
+
+def test_available_time_slots_and_date_options():
+    assert len(TIME_SLOTS) == 7
+
+    # 1:08 AM -> all 7 slots valid today, Today is first in 7-day list
+    early = datetime(2026, 12, 23, 1, 8, tzinfo=IST)
+    today_slots = get_available_time_slots(date(2026, 12, 23), now=early)
+    assert len(today_slots) == 7
+    assert today_slots[0] == ("slot_09_11", "9 AM – 11 AM")
+    assert today_slots[-1] == ("slot_21_22", "9 PM – 10 PM")
+
+    dates_early = get_available_date_options(now=early, days=7)
+    assert len(dates_early) == 7
+    assert dates_early[0][0] == "date_2026-12-23"
+    assert dates_early[0][1] == "Today"
+    assert dates_early[1][1] == "Tomorrow"
+
+    # 10:00 AM -> +2h is 12:00 PM -> earliest slot is 1 PM - 3 PM
+    mid = datetime(2026, 12, 23, 10, 0, tzinfo=IST)
+    mid_slots = get_available_time_slots(date(2026, 12, 23), now=mid)
+    assert mid_slots[0] == ("slot_13_15", "1 PM – 3 PM")
+    assert len(mid_slots) == 5
+
+    # 7:00 PM -> +2h is 9:00 PM -> only 9 PM - 10 PM remains today
+    cutoff = datetime(2026, 12, 23, 19, 0, tzinfo=IST)
+    cutoff_slots = get_available_time_slots(date(2026, 12, 23), now=cutoff)
+    assert cutoff_slots == [("slot_21_22", "9 PM – 10 PM")]
+
+    # 7:05 PM -> +2h is 9:05 PM -> Today hidden automatically, starts at Tomorrow
+    late = datetime(2026, 12, 23, 19, 5, tzinfo=IST)
+    assert get_available_time_slots(date(2026, 12, 23), now=late) == []
+    dates_late = get_available_date_options(now=late, days=7)
+    assert len(dates_late) == 7
+    assert dates_late[0][0] == "date_2026-12-24"
+    assert dates_late[0][1] == "Tomorrow"
+
+    # Future date always shows all 7 slots
+    assert len(get_available_time_slots(date(2026, 12, 25), now=late)) == 7
+    assert format_date_slot_label(date(2026, 12, 25), "3 PM – 5 PM") == "25 Dec, 3 PM – 5 PM"
+
+
+def test_parse_date_only_for_other_date_prompt():
+    late = datetime(2026, 12, 23, 19, 5, tzinfo=IST)
+
+    ok, parsed = parse_date_only("5 Jan", now=late)
+    assert ok is True and parsed == date(2027, 1, 5)
+
+    ok, parsed = parse_date_only("28/12", now=late)
+    assert ok is True and parsed == date(2026, 12, 28)
+
+    ok, err = parse_date_only("22 Dec", now=late)
+    assert ok is False and "past" in str(err).lower()
+
+    ok, err = parse_date_only("today", now=late)
+    assert ok is False and "no time slots" in str(err).lower()
+
+    ok, err = parse_date_only("not a date", now=late)
+    assert ok is False and "valid date" in str(err).lower()

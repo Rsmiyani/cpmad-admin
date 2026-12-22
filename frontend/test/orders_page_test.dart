@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -12,6 +14,7 @@ import 'package:bakebridge_admin/features/dashboard/data/dashboard_overview_repo
 import 'package:bakebridge_admin/features/dashboard/presentation/providers/dashboard_overview_provider.dart';
 import 'package:bakebridge_admin/features/inquiries/data/inquiries_repository.dart';
 import 'package:bakebridge_admin/features/inquiries/presentation/providers/inquiries_provider.dart';
+import 'package:bakebridge_admin/features/orders/data/models/order_record.dart';
 import 'package:bakebridge_admin/features/orders/data/orders_repository.dart';
 import 'package:bakebridge_admin/features/orders/presentation/providers/orders_provider.dart';
 
@@ -27,13 +30,17 @@ AdminUser _testAdmin() => AdminUser(
       createdAt: DateTime(2026, 1, 1),
     );
 
-Widget _buildAuthenticatedApp(FakeAuthRepository repo) {
+Widget _buildAuthenticatedApp(
+  FakeAuthRepository repo, {
+  OrdersRepository? ordersRepo,
+}) {
   return ProviderScope(
     overrides: [
       authRepositoryProvider.overrideWithValue(repo),
       dashboardOverviewRepositoryProvider
           .overrideWithValue(const SampleDashboardOverviewRepository()),
-      ordersRepositoryProvider.overrideWithValue(SampleOrdersRepository()),
+      ordersRepositoryProvider
+          .overrideWithValue(ordersRepo ?? SampleOrdersRepository()),
       customersRepositoryProvider
           .overrideWithValue(const SampleCustomersRepository()),
       inquiriesRepositoryProvider
@@ -92,30 +99,48 @@ void main() {
     expect(find.text('+91 98250 11234'), findsOneWidget);
     expect(find.text('Happy Birthday Aarohi!'), findsOneWidget);
     expect(find.byKey(const Key('open_delivery_maps_button')), findsOneWidget);
-    expect(find.text('order_received'), findsOneWidget);
+    expect(find.textContaining('Source:'), findsNothing);
+    expect(find.text('WhatsApp Template Activity'), findsNothing);
+    expect(find.text('Payment Status'), findsNothing);
+    expect(find.text('Amount Paid'), findsOneWidget);
+    expect(find.text('Balance Due'), findsOneWidget);
 
-    // Click Confirm -> status becomes Confirmed and order_confirmation event logs
-    await tester.tap(find.byKey(const Key('action_confirm_order')));
-    await tester.pumpAndSettle();
-    expect(find.text('order_confirmation'), findsOneWidget);
-
-    // Click Mark Payment Received -> payment_received event logs
+    // Step 1: Pending -> only Confirm is enabled in the sequential flow
+    expect(find.text('Step 1 of 6 · Confirm Order'), findsOneWidget);
     await tester.tap(find.byKey(const Key('action_mark_paid')));
     await tester.pumpAndSettle();
-    expect(find.text('payment_received'), findsOneWidget);
+    expect(find.text('Pending'), findsWidgets); // still pending, locked!
 
-    // Progress through Start Preparing -> Mark Ready -> Dispatch
+    // Click Confirm -> Step 2 (Payment) unlocks; Start Preparing stays locked until paid
+    await tester.tap(find.byKey(const Key('action_confirm_order')));
+    await tester.pumpAndSettle();
+    expect(find.text('Step 2 of 6 · Collect Payment'), findsOneWidget);
     await tester.tap(find.byKey(const Key('action_start_preparing')));
     await tester.pumpAndSettle();
-    expect(find.text('order_preparing'), findsOneWidget);
+    expect(find.text('Step 2 of 6 · Collect Payment'), findsOneWidget); // still unpaid!
+
+    // Click Payment Received -> Step 3 (Start Preparing) unlocks
+    await tester.tap(find.byKey(const Key('action_mark_paid')));
+    await tester.pumpAndSettle();
+    expect(find.text('Paid'), findsWidgets);
+    expect(find.text('Step 3 of 6 · Start Preparing'), findsOneWidget);
+
+    // Progress sequentially through Start Preparing -> Mark Ready -> Dispatch -> Mark Delivered
+    await tester.tap(find.byKey(const Key('action_start_preparing')));
+    await tester.pumpAndSettle();
+    expect(find.text('Step 4 of 6 · Mark Ready'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('action_mark_ready')));
     await tester.pumpAndSettle();
-    expect(find.text('order_ready'), findsOneWidget);
+    expect(find.text('Step 5 of 6 · Dispatch'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('action_dispatch')));
     await tester.pumpAndSettle();
-    expect(find.text('order_dispatched'), findsOneWidget);
+    expect(find.text('Step 6 of 6 · Mark Delivered'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('action_mark_delivered')));
+    await tester.pumpAndSettle();
+    expect(find.text('Order Completed'), findsOneWidget);
 
     // Return to Orders list
     await tester.tap(find.byKey(const Key('back_to_orders_button')));
@@ -146,7 +171,10 @@ void main() {
     expect(find.byType(Image), findsWidgets);
 
     // Tap thumbnail to open zoomable lightbox preview dialog
-    await tester.tap(find.byKey(const Key('order_custom_asset_0')));
+    final thumbFinder = find.byKey(const Key('order_custom_asset_0'));
+    await tester.ensureVisible(thumbFinder);
+    await tester.pumpAndSettle();
+    await tester.tap(thumbFinder);
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('image_preview_close')), findsOneWidget);
     await tester.tap(find.byKey(const Key('image_preview_close')));
@@ -177,4 +205,57 @@ void main() {
     expect(find.byKey(const Key('orders_search_field')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('Action button shows sending spinner until request completes',
+      (tester) async {
+    tester.view.physicalSize = const Size(1440, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final gate = Completer<void>();
+    final ordersRepo = _DelayedOrdersRepository(gate.future);
+    final repo = FakeAuthRepository(initialAdmin: _testAdmin());
+    addTearDown(repo.dispose);
+
+    await tester.pumpWidget(
+      _buildAuthenticatedApp(repo, ordersRepo: ordersRepo),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('nav_orders')));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('view_order_BB-1048')));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('action_confirm_order')));
+    await tester.pump();
+
+    expect(find.byKey(const Key('action_sending_banner')), findsOneWidget);
+    expect(find.text('Sending...'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNWidgets(2));
+
+    gate.complete();
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('action_sending_banner')), findsNothing);
+    expect(find.text('Sending...'), findsNothing);
+    expect(find.text('Step 2 of 6 · Collect Payment'), findsOneWidget);
+  });
+}
+
+class _DelayedOrdersRepository extends SampleOrdersRepository {
+  _DelayedOrdersRepository(this._delay);
+
+  final Future<void> _delay;
+
+  @override
+  Future<OrderRecord> updateOrderStatus(
+    int orderId, {
+    required OrdersStatus status,
+    String? reason,
+  }) async {
+    await _delay;
+    return super.updateOrderStatus(orderId, status: status, reason: reason);
+  }
 }

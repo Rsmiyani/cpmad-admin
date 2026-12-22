@@ -29,9 +29,6 @@ class DashboardPage extends ConsumerWidget {
       pageSubtitle:
           'Welcome, ${admin?.fullName ?? 'Administrator'} · Single Bakery Overview',
       mobileTitle: 'Admin Portal',
-      headerBadgeText: overviewAsync.valueOrNull?.isSampleData == true
-          ? 'Preview Data'
-          : 'Live Data',
       headerActions: [
         IconButton(
           key: const Key('dashboard_refresh_button'),

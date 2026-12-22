@@ -10,6 +10,8 @@ import 'package:bakebridge_admin/features/inquiries/presentation/providers/inqui
 
 enum AdminNavSection { dashboard, orders, customers, inquiries }
 
+final sidebarCollapsedProvider = StateProvider<bool>((ref) => false);
+
 void showAdminNotice(BuildContext context, String message) {
   ScaffoldMessenger.of(context).hideCurrentSnackBar();
   ScaffoldMessenger.of(context).showSnackBar(
@@ -46,7 +48,7 @@ class AdminPortalShell extends ConsumerWidget {
     required this.pageSubtitle,
     required this.body,
     this.mobileTitle,
-    this.headerBadgeText = 'Live Data',
+    this.headerLeading,
     this.headerActions = const [],
   });
 
@@ -54,7 +56,7 @@ class AdminPortalShell extends ConsumerWidget {
   final String pageTitle;
   final String pageSubtitle;
   final String? mobileTitle;
-  final String? headerBadgeText;
+  final Widget? headerLeading;
   final List<Widget> headerActions;
   final Widget body;
 
@@ -62,10 +64,12 @@ class AdminPortalShell extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final authState = ref.watch(authControllerProvider);
     final openInquiriesCount = ref.watch(openInquiriesCountProvider);
+    final isCollapsed = ref.watch(sidebarCollapsedProvider);
     final admin = authState.adminUser;
 
-    void handleNotice(String message) => showAdminNotice(context, message);
     void handleSignOut() => ref.read(authControllerProvider.notifier).signOut();
+    void handleToggleSidebar() =>
+        ref.read(sidebarCollapsedProvider.notifier).state = !isCollapsed;
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -81,19 +85,19 @@ class AdminPortalShell extends ConsumerWidget {
                   admin: admin,
                   isBusy: authState.isBusy,
                   openInquiriesCount: openInquiriesCount,
+                  isCollapsed: isCollapsed,
+                  onToggleCollapse: handleToggleSidebar,
                   onSignOut: handleSignOut,
-                  onModuleNotice: handleNotice,
                   closeDrawerOnTap: false,
                 ),
                 Expanded(
                   child: Column(
                     children: [
                       _DesktopTopBar(
+                        leading: headerLeading,
                         title: pageTitle,
                         subtitle: pageSubtitle,
-                        badgeText: headerBadgeText,
                         actions: headerActions,
-                        admin: admin,
                         isBusy: authState.isBusy,
                         onSignOut: handleSignOut,
                       ),
@@ -154,8 +158,8 @@ class AdminPortalShell extends ConsumerWidget {
               admin: admin,
               isBusy: authState.isBusy,
               openInquiriesCount: openInquiriesCount,
+              isCollapsed: false,
               onSignOut: handleSignOut,
-              onModuleNotice: handleNotice,
               closeDrawerOnTap: true,
             ),
           ),
@@ -170,18 +174,16 @@ class _DesktopTopBar extends StatelessWidget {
   const _DesktopTopBar({
     required this.title,
     required this.subtitle,
-    required this.admin,
     required this.isBusy,
     required this.onSignOut,
-    this.badgeText,
+    this.leading,
     this.actions = const [],
   });
 
+  final Widget? leading;
   final String title;
   final String subtitle;
-  final String? badgeText;
   final List<Widget> actions;
-  final AdminUser? admin;
   final bool isBusy;
   final VoidCallback onSignOut;
 
@@ -200,6 +202,10 @@ class _DesktopTopBar extends StatelessWidget {
       ),
       child: Row(
         children: [
+          if (leading != null) ...[
+            leading!,
+            const SizedBox(width: 14),
+          ],
           Expanded(
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
@@ -231,76 +237,6 @@ class _DesktopTopBar extends StatelessWidget {
               child: w,
             ),
           ),
-          if (badgeText != null) ...[
-            Builder(
-              builder: (_) {
-                final isLive = badgeText!.toLowerCase().contains('live');
-                return Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 11,
-                    vertical: 6,
-                  ),
-                  decoration: BoxDecoration(
-                    color: isLive
-                        ? BakeBridgeColors.successSoft
-                        : BakeBridgeColors.primarySoft,
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (isLive) ...[
-                        const Icon(
-                          Icons.circle,
-                          size: 8,
-                          color: BakeBridgeColors.success,
-                        ),
-                        const SizedBox(width: 6),
-                      ],
-                      Text(
-                        badgeText!,
-                        style: textTheme.labelSmall?.copyWith(
-                          color: isLive
-                              ? BakeBridgeColors.success
-                              : BakeBridgeColors.primaryHover,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                    ],
-                  ),
-                );
-              },
-            ),
-            const SizedBox(width: 10),
-          ],
-          if (admin != null) ...[
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              decoration: BoxDecoration(
-                color: BakeBridgeColors.successSoft,
-                borderRadius: BorderRadius.circular(999),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(
-                    Icons.verified_user_outlined,
-                    size: 15,
-                    color: BakeBridgeColors.success,
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    admin!.displayRole,
-                    style: textTheme.labelMedium?.copyWith(
-                      color: BakeBridgeColors.success,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 12),
-          ],
           OutlinedButton.icon(
             key: const Key('topbar_logout_button'),
             onPressed: isBusy ? null : onSignOut,
@@ -319,17 +255,19 @@ class _AdminSidebar extends StatelessWidget {
     required this.admin,
     required this.isBusy,
     required this.openInquiriesCount,
+    required this.isCollapsed,
     required this.onSignOut,
-    required this.onModuleNotice,
     required this.closeDrawerOnTap,
+    this.onToggleCollapse,
   });
 
   final AdminNavSection activeSection;
   final AdminUser? admin;
   final bool isBusy;
   final int openInquiriesCount;
+  final bool isCollapsed;
   final VoidCallback onSignOut;
-  final ValueChanged<String> onModuleNotice;
+  final VoidCallback? onToggleCollapse;
   final bool closeDrawerOnTap;
 
   void _navigate(BuildContext context, AdminNavSection section, String route) {
@@ -346,182 +284,283 @@ class _AdminSidebar extends StatelessWidget {
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
 
-    return Container(
-      width: 260,
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOutCubic,
+      width: isCollapsed ? 76 : 260,
       decoration: const BoxDecoration(
         color: BakeBridgeColors.card,
         border: Border(
           right: BorderSide(color: BakeBridgeColors.border),
         ),
       ),
-      child: SafeArea(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(24, 24, 24, 20),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const BakeBridgeLogo(height: 52),
-                  const SizedBox(height: 12),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 4,
-                    ),
-                    decoration: BoxDecoration(
-                      color: BakeBridgeColors.primarySoft,
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Text(
-                      'ADMIN PORTAL',
-                      style: textTheme.labelSmall?.copyWith(
-                        color: BakeBridgeColors.primaryHover,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 0.8,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const Divider(height: 1),
-            const SizedBox(height: 16),
-            Expanded(
-              child: ListView(
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                children: [
-                  _SidebarNavItem(
-                    key: const Key('nav_dashboard'),
-                    icon: Icons.dashboard_rounded,
-                    label: 'Dashboard',
-                    isActive: activeSection == AdminNavSection.dashboard,
-                    onTap: () => _navigate(context, AdminNavSection.dashboard, '/dashboard'),
-                  ),
-                  const SizedBox(height: 6),
-                  _SidebarNavItem(
-                    key: const Key('nav_orders'),
-                    icon: Icons.receipt_long_rounded,
-                    label: 'Orders',
-                    isActive: activeSection == AdminNavSection.orders,
-                    onTap: () => _navigate(context, AdminNavSection.orders, '/orders'),
-                  ),
-                  const SizedBox(height: 6),
-                  _SidebarNavItem(
-                    key: const Key('nav_customers'),
-                    icon: Icons.people_rounded,
-                    label: 'Customers',
-                    isActive: activeSection == AdminNavSection.customers,
-                    onTap: () => _navigate(context, AdminNavSection.customers, '/customers'),
-                  ),
-                  const SizedBox(height: 6),
-                  _SidebarNavItem(
-                    key: const Key('nav_inquiries'),
-                    icon: Icons.mark_chat_unread_outlined,
-                    label: 'Inquiries',
-                    isActive: activeSection == AdminNavSection.inquiries,
-                    badge: openInquiriesCount > 0 ? '$openInquiriesCount' : null,
-                    onTap: () => _navigate(context, AdminNavSection.inquiries, '/inquiries'),
-                  ),
-                  const SizedBox(height: 6),
-                  _SidebarNavItem(
-                    icon: Icons.chat_outlined,
-                    label: 'WhatsApp Logs',
-                    badge: 'Soon',
-                    onTap: () {
-                      if (closeDrawerOnTap) Navigator.of(context).pop();
-                      onModuleNotice(
-                        'WhatsApp template logs & resend tools will connect next.',
-                      );
-                    },
-                  ),
-                  const SizedBox(height: 6),
-                  _SidebarNavItem(
-                    icon: Icons.settings_outlined,
-                    label: 'Settings',
-                    badge: 'Soon',
-                    onTap: () {
-                      if (closeDrawerOnTap) Navigator.of(context).pop();
-                      onModuleNotice(
-                        'Settings & Audit Logs viewer will be added next.',
-                      );
-                    },
-                  ),
-                ],
-              ),
-            ),
-            const Divider(height: 1),
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (admin != null) ...[
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: BakeBridgeColors.background,
-                        borderRadius: BorderRadius.circular(
-                          BakeBridgeTheme.radius,
-                        ),
-                        border: Border.all(color: BakeBridgeColors.border),
-                      ),
-                      child: Row(
-                        children: [
-                          CircleAvatar(
-                            radius: 18,
-                            backgroundColor: BakeBridgeColors.primary,
-                            child: Text(
-                              admin!.initials,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontWeight: FontWeight.w800,
-                                fontSize: 13,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final compact = constraints.maxWidth < 180;
+          return SafeArea(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (compact)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 18, 12, 14),
+                    child: Column(
+                      children: [
+                        const BakeBridgeLogo(height: 36),
+                        if (onToggleCollapse != null) ...[
+                          const SizedBox(height: 10),
+                          Tooltip(
+                            message: 'Expand sidebar',
+                            child: IconButton(
+                              key: const Key('sidebar_toggle_button'),
+                              onPressed: onToggleCollapse,
+                              icon: const Icon(Icons.chevron_right_rounded),
+                              color: BakeBridgeColors.textMuted,
+                              style: IconButton.styleFrom(
+                                backgroundColor: BakeBridgeColors.background,
+                                side: const BorderSide(
+                                  color: BakeBridgeColors.border,
+                                ),
+                                minimumSize: const Size(36, 36),
+                                padding: EdgeInsets.zero,
                               ),
                             ),
                           ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  admin!.fullName,
+                        ],
+                      ],
+                    ),
+                  )
+                else
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 20, 14, 18),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const BakeBridgeLogo(height: 50),
+                              const SizedBox(height: 10),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 4,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: BakeBridgeColors.primarySoft,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  'ADMIN PORTAL',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: textTheme.labelLarge?.copyWith(
-                                    fontWeight: FontWeight.w700,
+                                  style: textTheme.labelSmall?.copyWith(
+                                    color: BakeBridgeColors.primaryHover,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: 0.8,
                                   ),
                                 ),
-                                Text(
-                                  admin!.email,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: textTheme.bodySmall?.copyWith(
-                                    color: BakeBridgeColors.textMuted,
-                                    fontSize: 11.5,
-                                  ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (onToggleCollapse != null)
+                          Tooltip(
+                            message: 'Collapse sidebar',
+                            child: IconButton(
+                              key: const Key('sidebar_toggle_button'),
+                              onPressed: onToggleCollapse,
+                              icon: const Icon(Icons.chevron_left_rounded),
+                              color: BakeBridgeColors.textMuted,
+                              style: IconButton.styleFrom(
+                                backgroundColor: BakeBridgeColors.background,
+                                side: const BorderSide(
+                                  color: BakeBridgeColors.border,
                                 ),
-                              ],
+                                minimumSize: const Size(34, 34),
+                                padding: EdgeInsets.zero,
+                              ),
                             ),
                           ),
-                        ],
-                      ),
+                      ],
                     ),
-                    const SizedBox(height: 12),
-                  ],
-                  OutlinedButton.icon(
-                    key: const Key('sidebar_logout_button'),
-                    onPressed: isBusy ? null : onSignOut,
-                    icon: const Icon(Icons.logout_rounded, size: 18),
-                    label: const Text('Sign Out'),
                   ),
-                ],
-              ),
+                const Divider(height: 1),
+                const SizedBox(height: 16),
+                Expanded(
+                  child: ListView(
+                    padding: EdgeInsets.symmetric(horizontal: compact ? 10 : 14),
+                    children: [
+                      _SidebarNavItem(
+                        key: const Key('nav_dashboard'),
+                        icon: Icons.dashboard_rounded,
+                        label: 'Dashboard',
+                        isActive: activeSection == AdminNavSection.dashboard,
+                        isCollapsed: compact,
+                        onTap: () => _navigate(
+                          context,
+                          AdminNavSection.dashboard,
+                          '/dashboard',
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      _SidebarNavItem(
+                        key: const Key('nav_orders'),
+                        icon: Icons.receipt_long_rounded,
+                        label: 'Orders',
+                        isActive: activeSection == AdminNavSection.orders,
+                        isCollapsed: compact,
+                        onTap: () => _navigate(
+                          context,
+                          AdminNavSection.orders,
+                          '/orders',
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      _SidebarNavItem(
+                        key: const Key('nav_customers'),
+                        icon: Icons.people_rounded,
+                        label: 'Customers',
+                        isActive: activeSection == AdminNavSection.customers,
+                        isCollapsed: compact,
+                        onTap: () => _navigate(
+                          context,
+                          AdminNavSection.customers,
+                          '/customers',
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      _SidebarNavItem(
+                        key: const Key('nav_inquiries'),
+                        icon: Icons.mark_chat_unread_outlined,
+                        label: 'Inquiries',
+                        isActive: activeSection == AdminNavSection.inquiries,
+                        isCollapsed: compact,
+                        badge: openInquiriesCount > 0 ? '$openInquiriesCount' : null,
+                        onTap: () => _navigate(
+                          context,
+                          AdminNavSection.inquiries,
+                          '/inquiries',
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+                Padding(
+                  padding: EdgeInsets.all(compact ? 12 : 16),
+                  child: compact
+                      ? Column(
+                          children: [
+                            if (admin != null) ...[
+                              Tooltip(
+                                message: '${admin!.fullName}\n${admin!.email}',
+                                child: CircleAvatar(
+                                  radius: 18,
+                                  backgroundColor: BakeBridgeColors.primary,
+                                  child: Text(
+                                    admin!.initials,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.w800,
+                                      fontSize: 13,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                            ],
+                            Tooltip(
+                              message: 'Sign Out',
+                              child: IconButton(
+                                key: const Key('sidebar_logout_button'),
+                                onPressed: isBusy ? null : onSignOut,
+                                icon: const Icon(Icons.logout_rounded, size: 19),
+                                color: BakeBridgeColors.text,
+                                style: IconButton.styleFrom(
+                                  side: const BorderSide(
+                                    color: BakeBridgeColors.border,
+                                  ),
+                                  minimumSize: const Size(42, 42),
+                                ),
+                              ),
+                            ),
+                          ],
+                        )
+                      : Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            if (admin != null) ...[
+                              Container(
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  color: BakeBridgeColors.background,
+                                  borderRadius: BorderRadius.circular(
+                                    BakeBridgeTheme.radius,
+                                  ),
+                                  border: Border.all(
+                                    color: BakeBridgeColors.border,
+                                  ),
+                                ),
+                                child: Row(
+                                  children: [
+                                    CircleAvatar(
+                                      radius: 18,
+                                      backgroundColor: BakeBridgeColors.primary,
+                                      child: Text(
+                                        admin!.initials,
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.w800,
+                                          fontSize: 13,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            admin!.fullName,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: textTheme.labelLarge?.copyWith(
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                          Text(
+                                            admin!.email,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: textTheme.bodySmall?.copyWith(
+                                              color: BakeBridgeColors.textMuted,
+                                              fontSize: 11.5,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                            ],
+                            OutlinedButton.icon(
+                              key: const Key('sidebar_logout_button'),
+                              onPressed: isBusy ? null : onSignOut,
+                              icon: const Icon(Icons.logout_rounded, size: 18),
+                              label: const Text('Sign Out'),
+                            ),
+                          ],
+                        ),
+                ),
+              ],
             ),
-          ],
-        ),
+          );
+        },
       ),
     );
   }
@@ -534,6 +573,7 @@ class _SidebarNavItem extends StatelessWidget {
     required this.label,
     required this.onTap,
     this.isActive = false,
+    this.isCollapsed = false,
     this.badge,
   });
 
@@ -541,11 +581,64 @@ class _SidebarNavItem extends StatelessWidget {
   final String label;
   final VoidCallback onTap;
   final bool isActive;
+  final bool isCollapsed;
   final String? badge;
 
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+
+    if (isCollapsed) {
+      return Tooltip(
+        message: badge != null ? '$label ($badge)' : label,
+        child: Material(
+          color: isActive ? BakeBridgeColors.primarySoft : Colors.transparent,
+          borderRadius: BorderRadius.circular(BakeBridgeTheme.radius),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(BakeBridgeTheme.radius),
+            onTap: onTap,
+            child: SizedBox(
+              height: 46,
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  Icon(
+                    icon,
+                    size: 21,
+                    color: isActive
+                        ? BakeBridgeColors.primaryHover
+                        : BakeBridgeColors.textMuted,
+                  ),
+                  if (badge != null)
+                    Positioned(
+                      top: 6,
+                      right: 10,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 1,
+                        ),
+                        decoration: BoxDecoration(
+                          color: BakeBridgeColors.secondaryAccent,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          badge!,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 9,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
 
     return Material(
       color: isActive ? BakeBridgeColors.primarySoft : Colors.transparent,
@@ -568,6 +661,8 @@ class _SidebarNavItem extends StatelessWidget {
               Expanded(
                 child: Text(
                   label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: textTheme.bodyMedium?.copyWith(
                     fontWeight: isActive ? FontWeight.w800 : FontWeight.w600,
                     color: isActive

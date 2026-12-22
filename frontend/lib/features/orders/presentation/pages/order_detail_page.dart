@@ -12,10 +12,17 @@ import 'package:bakebridge_admin/features/orders/presentation/providers/orders_p
 import 'package:bakebridge_admin/features/orders/presentation/widgets/order_action_dialogs.dart';
 import 'package:bakebridge_admin/features/orders/presentation/widgets/order_status_badges.dart';
 
-class OrderDetailPage extends ConsumerWidget {
+class OrderDetailPage extends ConsumerStatefulWidget {
   const OrderDetailPage({super.key, required this.orderNumber});
 
   final String orderNumber;
+
+  @override
+  ConsumerState<OrderDetailPage> createState() => _OrderDetailPageState();
+}
+
+class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
+  String? _sendingTemplate;
 
   Future<void> _openMapsUrl(BuildContext context, String url) async {
     final uri = Uri.tryParse(url);
@@ -26,36 +33,53 @@ class OrderDetailPage extends ConsumerWidget {
     }
   }
 
+  Future<void> _runOrderAction(
+    Future<OrderRecord> Function() action, {
+    required String label,
+    required String templateName,
+  }) async {
+    if (_sendingTemplate != null) return;
+    setState(() => _sendingTemplate = templateName);
+    try {
+      await action();
+      if (!mounted) return;
+      showAdminNotice(
+        context,
+        '$label · Customer notified on WhatsApp',
+      );
+    } catch (err) {
+      if (!mounted) return;
+      showAdminError(context, err.toString());
+    } finally {
+      if (mounted) {
+        setState(() => _sendingTemplate = null);
+      }
+    }
+  }
+
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
+    final orderNumber = widget.orderNumber;
     final orderAsync = ref.watch(orderByNumberProvider(orderNumber));
     final notifier = ref.read(ordersControllerProvider.notifier);
     final textTheme = Theme.of(context).textTheme;
-
-    Future<void> runOrderAction(
-      Future<OrderRecord> Function() action, {
-      required String label,
-      required String templateName,
-    }) async {
-      try {
-        await action();
-        if (!context.mounted) return;
-        showAdminNotice(
-          context,
-          '$label completed · WhatsApp template: $templateName',
-        );
-      } catch (err) {
-        if (!context.mounted) return;
-        showAdminError(context, err.toString());
-      }
-    }
+    final isSending = _sendingTemplate != null;
 
     return AdminPortalShell(
       activeSection: AdminNavSection.orders,
       pageTitle: 'Order $orderNumber',
-      pageSubtitle: 'Full order details & single-click WhatsApp template actions',
+      pageSubtitle: 'Full order details & quick customer updates',
       mobileTitle: orderNumber,
-      headerBadgeText: 'Live Data',
+      headerLeading: OutlinedButton.icon(
+        key: const Key('back_to_orders_button'),
+        onPressed: () => context.go('/orders'),
+        icon: const Icon(Icons.arrow_back_rounded, size: 17),
+        label: const Text('Orders'),
+        style: OutlinedButton.styleFrom(
+          minimumSize: const Size(0, 40),
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+        ),
+      ),
       headerActions: [
         IconButton(
           key: const Key('order_detail_refresh_button'),
@@ -128,8 +152,46 @@ class OrderDetailPage extends ConsumerWidget {
           }
 
           final isCancelled = order.orderStatus == OrdersStatus.cancelled;
+          final isCompleted = order.orderStatus == OrdersStatus.completed;
           final isPaid = order.paymentStatus == OrderPaymentStatus.paid;
           final isRefunded = order.paymentStatus == OrderPaymentStatus.refunded;
+          final isPickup = order.fulfillmentType == OrderFulfillmentType.pickup;
+          final statusRank = switch (order.orderStatus) {
+            OrdersStatus.pending => 0,
+            OrdersStatus.confirmed => 1,
+            OrdersStatus.preparing => 2,
+            OrdersStatus.ready => 3,
+            OrdersStatus.dispatched => 4,
+            OrdersStatus.completed => 5,
+            OrdersStatus.cancelled => -1,
+          };
+          final totalSteps = isPickup ? 5 : 6;
+          final confirmDone = !isCancelled && statusRank >= 1;
+          final paymentActive = !isCancelled &&
+              order.orderStatus == OrdersStatus.confirmed &&
+              !isPaid &&
+              !isRefunded;
+          final paymentDone = !isCancelled && (isPaid || statusRank >= 2);
+          final preparingDone = !isCancelled && statusRank >= 2;
+          final readyDone = !isCancelled && statusRank >= 3;
+          final dispatchedDone = !isCancelled && statusRank >= 4;
+          final stepLabel = isCancelled
+              ? 'Order Cancelled'
+              : isCompleted
+                  ? 'Order Completed'
+                  : order.orderStatus == OrdersStatus.pending
+                      ? 'Step 1 of $totalSteps · Confirm Order'
+                      : paymentActive
+                          ? 'Step 2 of $totalSteps · Collect Payment'
+                          : order.orderStatus == OrdersStatus.confirmed
+                              ? 'Step 3 of $totalSteps · Start Preparing'
+                              : order.orderStatus == OrdersStatus.preparing
+                                  ? 'Step 4 of $totalSteps · Mark Ready'
+                                  : order.orderStatus == OrdersStatus.ready
+                                      ? (isPickup
+                                          ? 'Step 5 of 5 · Pickup Handover'
+                                          : 'Step 5 of 6 · Dispatch')
+                                      : 'Step 6 of 6 · Mark Delivered';
 
           return SingleChildScrollView(
             padding: const EdgeInsets.all(24),
@@ -139,58 +201,7 @@ class OrderDetailPage extends ConsumerWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    // Breadcrumb + summary header
-                    Wrap(
-                      spacing: 12,
-                      runSpacing: 10,
-                      alignment: WrapAlignment.spaceBetween,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            OutlinedButton.icon(
-                              key: const Key('back_to_orders_button'),
-                              onPressed: () => context.go('/orders'),
-                              icon: const Icon(Icons.arrow_back_rounded, size: 17),
-                              label: const Text('Orders'),
-                              style: OutlinedButton.styleFrom(
-                                minimumSize: const Size(0, 40),
-                                padding: const EdgeInsets.symmetric(horizontal: 14),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Text(
-                              order.orderNumber,
-                              style: textTheme.headlineSmall?.copyWith(
-                                fontWeight: FontWeight.w800,
-                                color: BakeBridgeColors.text,
-                              ),
-                            ),
-                          ],
-                        ),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            OrderStatusChip(status: order.orderStatus),
-                            OrderPaymentChip(status: order.paymentStatus),
-                            OrderFulfillmentChip(type: order.fulfillmentType),
-                          ],
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      'Source: ${order.orderSource} · Received ${order.createdAtLabel} · Updated ${order.updatedAtLabel}',
-                      style: textTheme.bodySmall?.copyWith(
-                        color: BakeBridgeColors.textMuted,
-                      ),
-                    ),
-                    const SizedBox(height: 20),
-
-                    // Single-click WhatsApp template actions card
+                    // Sequential quick actions card
                     Container(
                       padding: const EdgeInsets.all(20),
                       decoration: BoxDecoration(
@@ -202,156 +213,310 @@ class OrderDetailPage extends ConsumerWidget {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            'Quick Actions & WhatsApp Templates',
-                            style: textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.w800,
-                            ),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  'Quick Actions',
+                                  style: textTheme.titleMedium?.copyWith(
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                              if (isSending)
+                                Container(
+                                  key: const Key('action_sending_banner'),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: BakeBridgeColors.primarySoft,
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const SizedBox(
+                                        width: 12,
+                                        height: 12,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: BakeBridgeColors.primaryHover,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 7),
+                                      Text(
+                                        'Sending message...',
+                                        style: textTheme.labelSmall?.copyWith(
+                                          color: BakeBridgeColors.primaryHover,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                )
+                              else
+                                Container(
+                                  key: const Key('order_step_badge'),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: isCompleted
+                                        ? BakeBridgeColors.successSoft
+                                        : isCancelled
+                                            ? BakeBridgeColors.errorSoft
+                                            : BakeBridgeColors.background,
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(
+                                      color: isCompleted
+                                          ? BakeBridgeColors.success.withValues(alpha: 0.3)
+                                          : isCancelled
+                                              ? BakeBridgeColors.error.withValues(alpha: 0.3)
+                                              : BakeBridgeColors.divider,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    stepLabel,
+                                    style: textTheme.labelSmall?.copyWith(
+                                      color: isCompleted
+                                          ? BakeBridgeColors.success
+                                          : isCancelled
+                                              ? BakeBridgeColors.error
+                                              : BakeBridgeColors.textMuted,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                            ],
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            'Each button updates the order on the server and records its mapped Meta-approved WhatsApp template.',
+                            'Follow the steps in order. Each action updates the order and notifies the customer on WhatsApp.',
                             style: textTheme.bodySmall?.copyWith(
                               color: BakeBridgeColors.textMuted,
                             ),
                           ),
                           const SizedBox(height: 16),
+                          // Row 1: Strict sequential Order Flow with arrows
                           Wrap(
-                            spacing: 10,
+                            spacing: 6,
                             runSpacing: 10,
+                            crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
                               _TemplateActionButton(
                                 key: const Key('action_confirm_order'),
                                 label: 'Confirm',
                                 templateName: 'order_confirmation',
                                 icon: Icons.check_circle_outline_rounded,
+                                isDone: confirmDone,
                                 isPrimary: order.orderStatus == OrdersStatus.pending,
-                                onPressed: isCancelled ||
+                                isLoading: _sendingTemplate == 'order_confirmation',
+                                onPressed: isSending ||
+                                        isCancelled ||
                                         order.orderStatus != OrdersStatus.pending
                                     ? null
-                                    : () => runOrderAction(
+                                    : () => _runOrderAction(
                                           () => notifier.confirmOrder(order.orderNumber),
                                           label: 'Confirmed',
                                           templateName: 'order_confirmation',
                                         ),
                               ),
-                              _TemplateActionButton(
-                                key: const Key('action_payment_pending'),
-                                label: 'Payment Reminder',
-                                templateName: 'payment_pending',
-                                icon: Icons.notifications_active_outlined,
-                                onPressed: isCancelled || isPaid || isRefunded
-                                    ? null
-                                    : () => runOrderAction(
-                                          () => notifier.sendPaymentReminder(
-                                            order.orderNumber,
-                                          ),
-                                          label: 'Payment reminder',
-                                          templateName: 'payment_pending',
-                                        ),
+                              _FlowArrow(isDone: confirmDone),
+                              _StepGroup(
+                                isActive: paymentActive,
+                                isDone: paymentDone,
+                                children: [
+                                  _TemplateActionButton(
+                                    key: const Key('action_payment_pending'),
+                                    label: 'Payment Reminder',
+                                    templateName: 'payment_pending',
+                                    icon: Icons.notifications_active_outlined,
+                                    isLoading: _sendingTemplate == 'payment_pending',
+                                    onPressed: isSending || !paymentActive
+                                        ? null
+                                        : () => _runOrderAction(
+                                              () => notifier.sendPaymentReminder(
+                                                order.orderNumber,
+                                              ),
+                                              label: 'Payment reminder',
+                                              templateName: 'payment_pending',
+                                            ),
+                                  ),
+                                  _TemplateActionButton(
+                                    key: const Key('action_mark_paid'),
+                                    label: 'Payment Received',
+                                    templateName: 'payment_received',
+                                    icon: Icons.payments_outlined,
+                                    isDone: paymentDone,
+                                    isSuccess: paymentActive,
+                                    isLoading: _sendingTemplate == 'payment_received',
+                                    onPressed: isSending || !paymentActive
+                                        ? null
+                                        : () => _runOrderAction(
+                                              () => notifier.markPaymentReceived(
+                                                order.orderNumber,
+                                              ),
+                                              label: 'Payment received',
+                                              templateName: 'payment_received',
+                                            ),
+                                  ),
+                                ],
                               ),
-                              _TemplateActionButton(
-                                key: const Key('action_mark_paid'),
-                                label: 'Mark Payment Received',
-                                templateName: 'payment_received',
-                                icon: Icons.payments_outlined,
-                                isSuccess: !isPaid && !isCancelled && !isRefunded,
-                                onPressed: isCancelled || isPaid || isRefunded
-                                    ? null
-                                    : () => runOrderAction(
-                                          () => notifier.markPaymentReceived(
-                                            order.orderNumber,
-                                          ),
-                                          label: 'Payment received',
-                                          templateName: 'payment_received',
-                                        ),
-                              ),
+                              _FlowArrow(isDone: paymentDone),
                               _TemplateActionButton(
                                 key: const Key('action_start_preparing'),
                                 label: 'Start Preparing',
                                 templateName: 'order_preparing',
                                 icon: Icons.bakery_dining_outlined,
-                                isPrimary: order.orderStatus == OrdersStatus.confirmed,
-                                onPressed: order.orderStatus != OrdersStatus.confirmed
+                                isDone: preparingDone,
+                                isPrimary:
+                                    order.orderStatus == OrdersStatus.confirmed && isPaid,
+                                isLoading: _sendingTemplate == 'order_preparing',
+                                onPressed: isSending ||
+                                        order.orderStatus != OrdersStatus.confirmed ||
+                                        !isPaid
                                     ? null
-                                    : () => runOrderAction(
+                                    : () => _runOrderAction(
                                           () => notifier.startPreparing(order.orderNumber),
                                           label: 'Preparing started',
                                           templateName: 'order_preparing',
                                         ),
                               ),
+                              _FlowArrow(isDone: preparingDone),
                               _TemplateActionButton(
                                 key: const Key('action_mark_ready'),
                                 label: 'Mark Ready',
                                 templateName: 'order_ready',
                                 icon: Icons.inventory_2_outlined,
+                                isDone: readyDone,
                                 isPrimary: order.orderStatus == OrdersStatus.preparing,
-                                onPressed: order.orderStatus != OrdersStatus.preparing
+                                isLoading: _sendingTemplate == 'order_ready',
+                                onPressed: isSending ||
+                                        order.orderStatus != OrdersStatus.preparing
                                     ? null
-                                    : () => runOrderAction(
+                                    : () => _runOrderAction(
                                           () => notifier.markReady(order.orderNumber),
                                           label: 'Marked ready',
                                           templateName: 'order_ready',
                                         ),
                               ),
-                              _TemplateActionButton(
-                                key: const Key('action_pickup_reminder'),
-                                label: 'Send Pickup Reminder',
-                                templateName: 'pickup_reminder',
-                                icon: Icons.alarm_outlined,
-                                onPressed: isCancelled ||
-                                        order.fulfillmentType !=
-                                            OrderFulfillmentType.pickup ||
-                                        order.orderStatus == OrdersStatus.completed
-                                    ? null
-                                    : () => runOrderAction(
-                                          () => notifier.sendPickupReminder(
-                                            order.orderNumber,
+                              _FlowArrow(isDone: readyDone),
+                              if (isPickup)
+                                _StepGroup(
+                                  isActive: order.orderStatus == OrdersStatus.ready,
+                                  isDone: isCompleted,
+                                  children: [
+                                    _TemplateActionButton(
+                                      key: const Key('action_pickup_reminder'),
+                                      label: 'Pickup Reminder',
+                                      templateName: 'pickup_reminder',
+                                      icon: Icons.alarm_outlined,
+                                      isLoading: _sendingTemplate == 'pickup_reminder',
+                                      onPressed: isSending ||
+                                              order.orderStatus != OrdersStatus.ready
+                                          ? null
+                                          : () => _runOrderAction(
+                                                () => notifier.sendPickupReminder(
+                                                  order.orderNumber,
+                                                ),
+                                                label: 'Pickup reminder',
+                                                templateName: 'pickup_reminder',
+                                              ),
+                                    ),
+                                    _TemplateActionButton(
+                                      key: const Key('action_mark_delivered'),
+                                      label: 'Mark Delivered',
+                                      templateName: 'order_delivered',
+                                      icon: Icons.task_alt_rounded,
+                                      isDone: isCompleted,
+                                      isSuccess: order.orderStatus == OrdersStatus.ready,
+                                      isLoading: _sendingTemplate == 'order_delivered',
+                                      onPressed: isSending ||
+                                              order.orderStatus != OrdersStatus.ready
+                                          ? null
+                                          : () => _runOrderAction(
+                                                () => notifier.markDelivered(
+                                                  order.orderNumber,
+                                                ),
+                                                label: 'Marked delivered',
+                                                templateName: 'order_delivered',
+                                              ),
+                                    ),
+                                  ],
+                                )
+                              else ...[
+                                _TemplateActionButton(
+                                  key: const Key('action_dispatch'),
+                                  label: 'Dispatch',
+                                  templateName: 'order_dispatched',
+                                  icon: Icons.delivery_dining_outlined,
+                                  isDone: dispatchedDone,
+                                  isPrimary: order.orderStatus == OrdersStatus.ready,
+                                  isLoading: _sendingTemplate == 'order_dispatched',
+                                  onPressed: isSending ||
+                                          order.orderStatus != OrdersStatus.ready
+                                      ? null
+                                      : () => _runOrderAction(
+                                            () => notifier.dispatchOrder(
+                                              order.orderNumber,
+                                            ),
+                                            label: 'Dispatched',
+                                            templateName: 'order_dispatched',
                                           ),
-                                          label: 'Pickup reminder',
-                                          templateName: 'pickup_reminder',
-                                        ),
-                              ),
-                              _TemplateActionButton(
-                                key: const Key('action_dispatch'),
-                                label: 'Dispatch',
-                                templateName: 'order_dispatched',
-                                icon: Icons.delivery_dining_outlined,
-                                isPrimary: order.orderStatus == OrdersStatus.ready &&
-                                    order.fulfillmentType ==
-                                        OrderFulfillmentType.delivery,
-                                onPressed: order.orderStatus != OrdersStatus.ready
-                                    ? null
-                                    : () => runOrderAction(
-                                          () => notifier.dispatchOrder(order.orderNumber),
-                                          label: 'Dispatched',
-                                          templateName: 'order_dispatched',
-                                        ),
-                              ),
-                              _TemplateActionButton(
-                                key: const Key('action_mark_delivered'),
-                                label: 'Mark Delivered',
-                                templateName: 'order_delivered',
-                                icon: Icons.task_alt_rounded,
-                                isSuccess: order.orderStatus == OrdersStatus.dispatched ||
-                                    (order.orderStatus == OrdersStatus.ready &&
-                                        order.fulfillmentType ==
-                                            OrderFulfillmentType.pickup),
-                                onPressed: order.orderStatus != OrdersStatus.ready &&
-                                        order.orderStatus != OrdersStatus.dispatched
-                                    ? null
-                                    : () => runOrderAction(
-                                          () => notifier.markDelivered(order.orderNumber),
-                                          label: 'Marked delivered',
-                                          templateName: 'order_delivered',
-                                        ),
+                                ),
+                                _FlowArrow(isDone: dispatchedDone),
+                                _TemplateActionButton(
+                                  key: const Key('action_mark_delivered'),
+                                  label: 'Mark Delivered',
+                                  templateName: 'order_delivered',
+                                  icon: Icons.task_alt_rounded,
+                                  isDone: isCompleted,
+                                  isSuccess:
+                                      order.orderStatus == OrdersStatus.dispatched,
+                                  isLoading: _sendingTemplate == 'order_delivered',
+                                  onPressed: isSending ||
+                                          order.orderStatus != OrdersStatus.dispatched
+                                      ? null
+                                      : () => _runOrderAction(
+                                            () => notifier.markDelivered(
+                                              order.orderNumber,
+                                            ),
+                                            label: 'Marked delivered',
+                                            templateName: 'order_delivered',
+                                          ),
+                                ),
+                              ],
+                            ],
+                          ),
+                          const SizedBox(height: 16),
+                          const Divider(height: 1),
+                          const SizedBox(height: 14),
+                          // Row 2: Secondary order actions
+                          Wrap(
+                            spacing: 10,
+                            runSpacing: 10,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.only(right: 4),
+                                child: Text(
+                                  'Other Actions',
+                                  style: textTheme.labelMedium?.copyWith(
+                                    color: BakeBridgeColors.textMuted,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
                               ),
                               _TemplateActionButton(
                                 key: const Key('action_modify'),
                                 label: 'Modify',
                                 templateName: 'order_modified',
                                 icon: Icons.edit_outlined,
-                                onPressed: isCancelled
+                                isLoading: _sendingTemplate == 'order_modified',
+                                onPressed: isSending || isCancelled || isCompleted
                                     ? null
                                     : () async {
                                         final res = await showModifyOrderDialog(
@@ -359,7 +524,7 @@ class OrderDetailPage extends ConsumerWidget {
                                           order,
                                         );
                                         if (res == null || !context.mounted) return;
-                                        await runOrderAction(
+                                        await _runOrderAction(
                                           () => notifier.modifyOrder(
                                             order.orderNumber,
                                             cakeMessage: res.cakeMessage,
@@ -376,7 +541,8 @@ class OrderDetailPage extends ConsumerWidget {
                                 label: 'Reschedule',
                                 templateName: 'order_rescheduled',
                                 icon: Icons.event_repeat_outlined,
-                                onPressed: isCancelled
+                                isLoading: _sendingTemplate == 'order_rescheduled',
+                                onPressed: isSending || isCancelled || isCompleted
                                     ? null
                                     : () async {
                                         final res = await showRescheduleOrderDialog(
@@ -384,7 +550,7 @@ class OrderDetailPage extends ConsumerWidget {
                                           order,
                                         );
                                         if (res == null || !context.mounted) return;
-                                        await runOrderAction(
+                                        await _runOrderAction(
                                           () => notifier.rescheduleOrder(
                                             order.orderNumber,
                                             scheduledDate: res.scheduledDate,
@@ -401,22 +567,22 @@ class OrderDetailPage extends ConsumerWidget {
                                 templateName: 'order_cancelled',
                                 icon: Icons.cancel_outlined,
                                 isDestructive: true,
-                                onPressed: isCancelled ||
-                                        order.orderStatus == OrdersStatus.completed
+                                isLoading: _sendingTemplate == 'order_cancelled',
+                                onPressed: isSending || isCancelled || isCompleted
                                     ? null
                                     : () async {
                                         final reason = await showReasonConfirmDialog(
                                           context,
                                           title: 'Cancel ${order.orderNumber}?',
                                           description:
-                                              'Marks the order as Cancelled and logs WhatsApp template order_cancelled.',
+                                              'Marks the order as Cancelled and notifies the customer on WhatsApp.',
                                           fieldLabel: 'Cancellation Reason (optional)',
                                           fieldHint: 'e.g., Customer requested cancellation',
                                           confirmLabel: 'Cancel Order',
                                           isDestructive: true,
                                         );
                                         if (reason == null || !context.mounted) return;
-                                        await runOrderAction(
+                                        await _runOrderAction(
                                           () => notifier.cancelOrder(
                                             order.orderNumber,
                                             reason: reason,
@@ -432,21 +598,24 @@ class OrderDetailPage extends ConsumerWidget {
                                 templateName: 'refund_processed',
                                 icon: Icons.currency_exchange_rounded,
                                 isDestructive: true,
-                                onPressed: isRefunded
+                                isLoading: _sendingTemplate == 'refund_processed',
+                                onPressed: isSending ||
+                                        isRefunded ||
+                                        (!isPaid && !isCancelled)
                                     ? null
                                     : () async {
                                         final note = await showReasonConfirmDialog(
                                           context,
                                           title: 'Mark Refund Processed?',
                                           description:
-                                              'Sets payment status to Refunded and logs WhatsApp template refund_processed.',
+                                              'Marks payment as Refunded and notifies the customer on WhatsApp.',
                                           fieldLabel: 'Refund Note (optional)',
                                           fieldHint: 'e.g., UPI Ref #481290',
                                           confirmLabel: 'Confirm Refund',
                                           isDestructive: true,
                                         );
                                         if (note == null || !context.mounted) return;
-                                        await runOrderAction(
+                                        await _runOrderAction(
                                           () => notifier.refundOrder(
                                             order.orderNumber,
                                             note: note,
@@ -463,49 +632,71 @@ class OrderDetailPage extends ConsumerWidget {
                     ),
                     const SizedBox(height: 20),
 
-                    // Responsive 2-column detail layout
+                    // Responsive balanced detail layout
                     LayoutBuilder(
                       builder: (context, constraints) {
                         final wide = constraints.maxWidth >= 900;
-
-                        final leftColumn = Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            _CakeDetailsCard(order: order),
-                            if (order.customCake != null) ...[
-                              const SizedBox(height: 20),
-                              _CustomCakeReferenceCard(custom: order.customCake!),
-                            ],
-                            const SizedBox(height: 20),
-                            _NotesCard(order: order),
-                          ],
-                        );
-
-                        final rightColumn = Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            _CustomerInfoCard(order: order),
-                            const SizedBox(height: 20),
-                            _FulfillmentCard(
-                              order: order,
-                              onOpenMaps: order.deliveryMapsUrl == null
-                                  ? null
-                                  : () => _openMapsUrl(context, order.deliveryMapsUrl!),
-                            ),
-                            const SizedBox(height: 20),
-                            _PaymentCard(order: order),
-                            const SizedBox(height: 20),
-                            _TemplateHistoryCard(events: order.templateHistory),
-                          ],
+                        final fulfillmentCard = _FulfillmentCard(
+                          order: order,
+                          onOpenMaps: order.deliveryMapsUrl == null
+                              ? null
+                              : () => _openMapsUrl(context, order.deliveryMapsUrl!),
                         );
 
                         if (wide) {
-                          return Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              Expanded(flex: 60, child: leftColumn),
-                              const SizedBox(width: 20),
-                              Expanded(flex: 40, child: rightColumn),
+                              IntrinsicHeight(
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [
+                                    Expanded(
+                                      flex: 60,
+                                      child: _CakeDetailsCard(
+                                        order: order,
+                                        stretchFooter: true,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 20),
+                                    Expanded(
+                                      flex: 40,
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.stretch,
+                                        children: [
+                                          _CustomerInfoCard(order: order),
+                                          const SizedBox(height: 16),
+                                          Expanded(child: fulfillmentCard),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 20),
+                              if (order.customCake != null)
+                                IntrinsicHeight(
+                                  child: Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      Expanded(
+                                        flex: 60,
+                                        child: _CustomCakeReferenceCard(
+                                          custom: order.customCake!,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 20),
+                                      Expanded(
+                                        flex: 40,
+                                        child: _NotesCard(order: order),
+                                      ),
+                                    ],
+                                  ),
+                                )
+                              else
+                                _NotesCard(order: order, wideLayout: true),
                             ],
                           );
                         }
@@ -513,9 +704,17 @@ class OrderDetailPage extends ConsumerWidget {
                         return Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            leftColumn,
-                            const SizedBox(height: 20),
-                            rightColumn,
+                            _CakeDetailsCard(order: order),
+                            if (order.customCake != null) ...[
+                              const SizedBox(height: 16),
+                              _CustomCakeReferenceCard(custom: order.customCake!),
+                            ],
+                            const SizedBox(height: 16),
+                            _NotesCard(order: order),
+                            const SizedBox(height: 16),
+                            _CustomerInfoCard(order: order),
+                            const SizedBox(height: 16),
+                            fulfillmentCard,
                           ],
                         );
                       },
@@ -531,6 +730,76 @@ class OrderDetailPage extends ConsumerWidget {
   }
 }
 
+class _FlowArrow extends StatelessWidget {
+  const _FlowArrow({required this.isDone});
+
+  final bool isDone;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = isDone
+        ? BakeBridgeColors.success.withValues(alpha: 0.75)
+        : BakeBridgeColors.border;
+    return SizedBox(
+      width: 24,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          Positioned(
+            left: 0,
+            right: 7,
+            child: Container(height: 1.8, color: color),
+          ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: Icon(Icons.chevron_right_rounded, size: 17, color: color),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _StepGroup extends StatelessWidget {
+  const _StepGroup({
+    required this.children,
+    this.isActive = false,
+    this.isDone = false,
+  });
+
+  final List<Widget> children;
+  final bool isActive;
+  final bool isDone;
+
+  @override
+  Widget build(BuildContext context) {
+    final bg = isDone
+        ? BakeBridgeColors.successSoft.withValues(alpha: 0.45)
+        : isActive
+            ? BakeBridgeColors.primarySoft.withValues(alpha: 0.45)
+            : BakeBridgeColors.background;
+    final border = isDone
+        ? BakeBridgeColors.success.withValues(alpha: 0.35)
+        : isActive
+            ? BakeBridgeColors.primary.withValues(alpha: 0.45)
+            : BakeBridgeColors.divider;
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: border),
+      ),
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: children,
+      ),
+    );
+  }
+}
+
 class _TemplateActionButton extends StatelessWidget {
   const _TemplateActionButton({
     super.key,
@@ -541,6 +810,8 @@ class _TemplateActionButton extends StatelessWidget {
     this.isPrimary = false,
     this.isSuccess = false,
     this.isDestructive = false,
+    this.isLoading = false,
+    this.isDone = false,
   });
 
   final String label;
@@ -550,52 +821,100 @@ class _TemplateActionButton extends StatelessWidget {
   final bool isPrimary;
   final bool isSuccess;
   final bool isDestructive;
+  final bool isLoading;
+  final bool isDone;
 
   @override
   Widget build(BuildContext context) {
     final enabled = onPressed != null;
 
-    if (isPrimary && enabled) {
+    if (isDone && !isLoading) {
+      return OutlinedButton.icon(
+        onPressed: null,
+        icon: const Icon(
+          Icons.check_circle_rounded,
+          size: 16,
+          color: BakeBridgeColors.success,
+        ),
+        label: Text(label),
+        style: OutlinedButton.styleFrom(
+          disabledForegroundColor: BakeBridgeColors.success,
+          backgroundColor: BakeBridgeColors.successSoft.withValues(alpha: 0.65),
+          side: BorderSide(color: BakeBridgeColors.success.withValues(alpha: 0.3)),
+          minimumSize: const Size(0, 38),
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+        ),
+      );
+    }
+
+    if (isPrimary && (enabled || isLoading)) {
       return Tooltip(
-        message: 'WhatsApp template: $templateName',
+        message: 'Updates order & notifies customer',
         child: ElevatedButton.icon(
-          onPressed: onPressed,
-          icon: Icon(icon, size: 17),
-          label: Text(label),
+          onPressed: isLoading ? null : onPressed,
+          icon: isLoading
+              ? const SizedBox(
+                  width: 15,
+                  height: 15,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: BakeBridgeColors.primaryHover,
+                  ),
+                )
+              : Icon(icon, size: 17),
+          label: Text(isLoading ? 'Sending...' : label),
           style: ElevatedButton.styleFrom(
-            minimumSize: const Size(0, 42),
-            padding: const EdgeInsets.symmetric(horizontal: 16),
+            minimumSize: const Size(0, 38),
+            padding: const EdgeInsets.symmetric(horizontal: 13),
+            textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+            disabledBackgroundColor: isLoading ? BakeBridgeColors.primarySoft : null,
+            disabledForegroundColor: isLoading ? BakeBridgeColors.primaryHover : null,
           ),
         ),
       );
     }
 
-    final fg = !enabled
+    final fg = (!enabled && !isLoading)
         ? BakeBridgeColors.textSubtle
         : isDestructive
             ? BakeBridgeColors.error
             : isSuccess
                 ? BakeBridgeColors.success
                 : BakeBridgeColors.text;
-    final sideColor = !enabled
+    final sideColor = (!enabled && !isLoading)
         ? BakeBridgeColors.divider
         : isDestructive
             ? BakeBridgeColors.error.withValues(alpha: 0.45)
             : isSuccess
                 ? BakeBridgeColors.success.withValues(alpha: 0.5)
-                : BakeBridgeColors.border;
+                : isLoading
+                    ? BakeBridgeColors.primaryHover
+                    : BakeBridgeColors.border;
 
     return Tooltip(
-      message: 'WhatsApp template: $templateName',
+      message: 'Updates order & notifies customer',
       child: OutlinedButton.icon(
-        onPressed: onPressed,
-        icon: Icon(icon, size: 17, color: fg),
-        label: Text(label),
+        onPressed: isLoading ? null : onPressed,
+        icon: isLoading
+            ? SizedBox(
+                width: 15,
+                height: 15,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: fg,
+                ),
+              )
+            : Icon(icon, size: 16, color: fg),
+        label: Text(isLoading ? 'Sending...' : label),
         style: OutlinedButton.styleFrom(
           foregroundColor: fg,
+          disabledForegroundColor: fg,
           side: BorderSide(color: sideColor),
-          minimumSize: const Size(0, 42),
-          padding: const EdgeInsets.symmetric(horizontal: 14),
+          backgroundColor: isLoading ? BakeBridgeColors.primarySoft : null,
+          minimumSize: const Size(0, 38),
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
         ),
       ),
     );
@@ -608,12 +927,14 @@ class _DetailCard extends StatelessWidget {
     required this.icon,
     required this.child,
     this.trailing,
+    this.expandChild = false,
   });
 
   final String title;
   final IconData icon;
   final Widget child;
   final Widget? trailing;
+  final bool expandChild;
 
   @override
   Widget build(BuildContext context) {
@@ -648,7 +969,7 @@ class _DetailCard extends StatelessWidget {
           const SizedBox(height: 14),
           const Divider(height: 1),
           const SizedBox(height: 14),
-          child,
+          if (expandChild) Expanded(child: child) else child,
         ],
       ),
     );
@@ -656,9 +977,13 @@ class _DetailCard extends StatelessWidget {
 }
 
 class _CakeDetailsCard extends StatelessWidget {
-  const _CakeDetailsCard({required this.order});
+  const _CakeDetailsCard({
+    required this.order,
+    this.stretchFooter = false,
+  });
 
   final OrderRecord order;
+  final bool stretchFooter;
 
   @override
   Widget build(BuildContext context) {
@@ -666,8 +991,14 @@ class _CakeDetailsCard extends StatelessWidget {
     return _DetailCard(
       title: 'Cake Details (${order.totalQuantity} item${order.totalQuantity == 1 ? '' : 's'})',
       icon: Icons.cake_outlined,
-      trailing: order.isEggless
-          ? Container(
+      expandChild: stretchFooter,
+      trailing: Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          if (order.isEggless)
+            Container(
               padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
               decoration: BoxDecoration(
                 color: BakeBridgeColors.successSoft,
@@ -680,8 +1011,10 @@ class _CakeDetailsCard extends StatelessWidget {
                   fontWeight: FontWeight.w800,
                 ),
               ),
-            )
-          : null,
+            ),
+          OrderPaymentChip(status: order.paymentStatus),
+        ],
+      ),
       child: Column(
         children: [
           ...order.items.map(
@@ -735,22 +1068,47 @@ class _CakeDetailsCard extends StatelessWidget {
               ),
             ),
           ),
-          const Divider(height: 20),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                'Final Total',
-                style: textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800),
-              ),
-              Text(
-                formatInr(order.finalTotal),
-                style: textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w800,
-                  color: BakeBridgeColors.primaryHover,
+          if (stretchFooter) const Spacer() else const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: BakeBridgeColors.background,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: BakeBridgeColors.divider),
+            ),
+            child: Column(
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'Final Total',
+                      style: textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    Text(
+                      formatInr(order.finalTotal),
+                      style: textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w800,
+                        color: BakeBridgeColors.primaryHover,
+                      ),
+                    ),
+                  ],
                 ),
-              ),
-            ],
+                const SizedBox(height: 10),
+                const Divider(height: 1),
+                const SizedBox(height: 10),
+                _InfoRow(label: 'Amount Paid', value: formatInr(order.amountPaid)),
+                const SizedBox(height: 6),
+                _InfoRow(
+                  label: 'Balance Due',
+                  value: order.paymentStatus == OrderPaymentStatus.refunded
+                      ? formatInr(0)
+                      : formatInr(order.amountDue),
+                ),
+              ],
+            ),
           ),
         ],
       ),
@@ -850,38 +1208,79 @@ class _CustomCakeReferenceCard extends StatelessWidget {
 }
 
 class _NotesCard extends StatelessWidget {
-  const _NotesCard({required this.order});
+  const _NotesCard({
+    required this.order,
+    this.wideLayout = false,
+  });
 
   final OrderRecord order;
+  final bool wideLayout;
 
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final messageBlock = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Message on Cake',
+          style: textTheme.labelSmall?.copyWith(
+            color: BakeBridgeColors.textMuted,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          order.cakeMessage.isEmpty ? 'None provided' : order.cakeMessage,
+          style: textTheme.bodyMedium?.copyWith(
+            color: BakeBridgeColors.text,
+            fontWeight:
+                order.cakeMessage.isEmpty ? FontWeight.w500 : FontWeight.w700,
+          ),
+        ),
+      ],
+    );
+
+    final instructionsBlock = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Special Instructions',
+          style: textTheme.labelSmall?.copyWith(
+            color: BakeBridgeColors.textMuted,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          order.notes.isEmpty ? 'No extra notes.' : order.notes,
+          style: textTheme.bodyMedium?.copyWith(color: BakeBridgeColors.text),
+        ),
+      ],
+    );
+
     return _DetailCard(
       title: 'Message & Notes',
       icon: Icons.sticky_note_2_outlined,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _InfoRow(
-            label: 'Message on Cake',
-            value: order.cakeMessage.isEmpty ? 'None provided' : order.cakeMessage,
-          ),
-          const SizedBox(height: 10),
-          Text(
-            'Special Instructions',
-            style: textTheme.labelSmall?.copyWith(
-              color: BakeBridgeColors.textMuted,
-              fontWeight: FontWeight.w700,
+      child: wideLayout
+          ? IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(child: messageBlock),
+                  const VerticalDivider(width: 32, thickness: 1),
+                  Expanded(child: instructionsBlock),
+                ],
+              ),
+            )
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                messageBlock,
+                const SizedBox(height: 14),
+                instructionsBlock,
+              ],
             ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            order.notes.isEmpty ? 'No extra notes.' : order.notes,
-            style: textTheme.bodyMedium?.copyWith(color: BakeBridgeColors.text),
-          ),
-        ],
-      ),
     );
   }
 }
@@ -961,139 +1360,6 @@ class _FulfillmentCard extends StatelessWidget {
           ],
         ],
       ),
-    );
-  }
-}
-
-class _PaymentCard extends StatelessWidget {
-  const _PaymentCard({required this.order});
-
-  final OrderRecord order;
-
-  @override
-  Widget build(BuildContext context) {
-    return _DetailCard(
-      title: 'Payment Status',
-      icon: Icons.account_balance_wallet_outlined,
-      trailing: OrderPaymentChip(status: order.paymentStatus),
-      child: Column(
-        children: [
-          _InfoRow(label: 'Order Total', value: formatInr(order.finalTotal)),
-          const SizedBox(height: 8),
-          _InfoRow(label: 'Amount Paid', value: formatInr(order.amountPaid)),
-          const SizedBox(height: 8),
-          _InfoRow(
-            label: 'Balance Due',
-            value: order.paymentStatus == OrderPaymentStatus.refunded
-                ? formatInr(0)
-                : formatInr(order.amountDue),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _TemplateHistoryCard extends StatelessWidget {
-  const _TemplateHistoryCard({required this.events});
-
-  final List<OrderTemplateEvent> events;
-
-  @override
-  Widget build(BuildContext context) {
-    final textTheme = Theme.of(context).textTheme;
-    return _DetailCard(
-      title: 'WhatsApp Template Activity',
-      icon: Icons.chat_bubble_outline_rounded,
-      child: events.isEmpty
-          ? Text(
-              'No template events recorded yet.',
-              style: textTheme.bodySmall?.copyWith(
-                color: BakeBridgeColors.textMuted,
-              ),
-            )
-          : Column(
-              children: List.generate(events.length, (idx) {
-                final ev = events[idx];
-                final isPreview = ev.status == 'queued_preview';
-                return Padding(
-                  padding: EdgeInsets.only(bottom: idx == events.length - 1 ? 0 : 12),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Container(
-                        margin: const EdgeInsets.only(top: 5),
-                        width: 8,
-                        height: 8,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: isPreview
-                              ? BakeBridgeColors.primary
-                              : BakeBridgeColors.success,
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Wrap(
-                              spacing: 6,
-                              runSpacing: 4,
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              children: [
-                                Text(
-                                  ev.templateName,
-                                  style: textTheme.labelMedium?.copyWith(
-                                    fontWeight: FontWeight.w800,
-                                    color: BakeBridgeColors.text,
-                                  ),
-                                ),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 7,
-                                    vertical: 1,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: isPreview
-                                        ? BakeBridgeColors.primarySoft
-                                        : BakeBridgeColors.background,
-                                    borderRadius: BorderRadius.circular(999),
-                                  ),
-                                  child: Text(
-                                    isPreview ? 'preview' : ev.status,
-                                    style: textTheme.labelSmall?.copyWith(
-                                      color: isPreview
-                                          ? BakeBridgeColors.primaryHover
-                                          : BakeBridgeColors.textMuted,
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.w800,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            Text(
-                              '${ev.actionLabel} · ${ev.sentAtLabel}',
-                              style: textTheme.labelSmall?.copyWith(
-                                color: BakeBridgeColors.textMuted,
-                              ),
-                            ),
-                            if (ev.note != null && ev.note!.isNotEmpty)
-                              Text(
-                                ev.note!,
-                                style: textTheme.labelSmall?.copyWith(
-                                  color: BakeBridgeColors.textSubtle,
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                );
-              }),
-            ),
     );
   }
 }

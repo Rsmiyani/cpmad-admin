@@ -422,3 +422,83 @@ def test_quantity_one_and_more_buttons_flow(cat_client, monkeypatch):
     assert conv2.state == "SELECT_FULFILLMENT"
     assert json.loads(conv2.context_json)["cart"][0]["quantity"] == 4
     db.close()
+
+
+def test_two_step_date_and_time_slot_picker_flow(cat_client, monkeypatch):
+    from app.core.config import get_settings
+    from app.models.conversation import Conversation, MessageLog
+    from app.models.bakery import Order
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "whatsapp_access_token", "")
+
+    db = get_session_factory()()
+    import_catalogue_from_json(db, CAKES_JSON, activate_priced=True)
+    db.close()
+
+    phone = "919777000555"
+    assert _wa_event(cat_client, phone, "wamid.sp_1", {"type": "text", "text": {"body": "Hi"}}).status_code == 200
+    assert _wa_event(cat_client, phone, "wamid.sp_2", {"type": "text", "text": {"body": "GK-125"}}).status_code == 200
+    assert _wa_event(
+        cat_client, phone, "wamid.sp_3", {"type": "interactive", "interactive": {"type": "button_reply", "button_reply": {"id": "qty_1"}}}
+    ).status_code == 200
+    assert _wa_event(
+        cat_client, phone, "wamid.sp_4", {"type": "interactive", "interactive": {"type": "button_reply", "button_reply": {"id": "checkout_pickup"}}}
+    ).status_code == 200
+
+    # Verify interactive date list has 7 days + Other Date (8 rows <= 10 max)
+    db = get_session_factory()()
+    date_msg = db.query(MessageLog).filter_by(whatsapp_number=phone, direction="outbound").order_by(MessageLog.id.desc()).first()
+    date_payload = json.loads(date_msg.payload_json)
+    assert date_payload["interactive"]["type"] == "list"
+    date_rows = date_payload["interactive"]["action"]["sections"][0]["rows"]
+    assert len(date_rows) == 8
+    assert date_rows[-1]["id"] == "date_other"
+    first_future_date_id = date_rows[1]["id"]
+    db.close()
+
+    # Tap Other Date -> type "5 Jan" -> shows 7 two-hour slots + Change Date (8 rows)
+    assert _wa_event(
+        cat_client, phone, "wamid.sp_5", {"type": "interactive", "interactive": {"type": "list_reply", "list_reply": {"id": "date_other"}}}
+    ).status_code == 200
+    assert _wa_event(cat_client, phone, "wamid.sp_6", {"type": "text", "text": {"body": "5 Jan"}}).status_code == 200
+
+    db = get_session_factory()()
+    slot_msg = db.query(MessageLog).filter_by(whatsapp_number=phone, direction="outbound").order_by(MessageLog.id.desc()).first()
+    slot_payload = json.loads(slot_msg.payload_json)
+    slot_rows = slot_payload["interactive"]["action"]["sections"][0]["rows"]
+    assert len(slot_rows) == 8
+    assert slot_rows[0]["id"] == "slot_09_11"
+    assert slot_rows[6]["id"] == "slot_21_22"
+    assert slot_rows[-1]["id"] == "change_date"
+    db.close()
+
+    # Tap Change Date -> pick Tomorrow -> pick 3 PM - 5 PM -> order summary
+    assert _wa_event(
+        cat_client, phone, "wamid.sp_7", {"type": "interactive", "interactive": {"type": "list_reply", "list_reply": {"id": "change_date"}}}
+    ).status_code == 200
+    assert _wa_event(
+        cat_client, phone, "wamid.sp_8", {"type": "interactive", "interactive": {"type": "list_reply", "list_reply": {"id": first_future_date_id}}}
+    ).status_code == 200
+    assert _wa_event(
+        cat_client, phone, "wamid.sp_9", {"type": "interactive", "interactive": {"type": "list_reply", "list_reply": {"id": "slot_15_17"}}}
+    ).status_code == 200
+
+    db = get_session_factory()()
+    conv = db.query(Conversation).filter_by(whatsapp_number=phone).first()
+    assert conv.state == "AWAITING_CONFIRMATION"
+    ctx = json.loads(conv.context_json)
+    assert "3 PM – 5 PM" in ctx["requested_datetime"]
+    assert "selected_date" not in ctx
+    assert "awaiting_other_date" not in ctx
+    db.close()
+
+    assert _wa_event(
+        cat_client, phone, "wamid.sp_10", {"type": "interactive", "interactive": {"type": "button_reply", "button_reply": {"id": "confirm_order"}}}
+    ).status_code == 200
+
+    db = get_session_factory()()
+    order = db.query(Order).filter(Order.idempotency_key.like(f"wa:{phone}:%")).first()
+    assert order is not None
+    assert "3 PM – 5 PM" in order.requested_datetime
+    db.close()

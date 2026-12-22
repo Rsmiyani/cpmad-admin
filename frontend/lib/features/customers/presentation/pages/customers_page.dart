@@ -83,7 +83,6 @@ class _CustomersPageState extends ConsumerState<CustomersPage> {
       activeSection: AdminNavSection.customers,
       pageTitle: 'Customers',
       pageSubtitle: 'Read-only directory populated from WhatsApp orders',
-      headerBadgeText: 'Live Data',
       headerActions: [
         IconButton(
           key: const Key('customers_refresh_button'),

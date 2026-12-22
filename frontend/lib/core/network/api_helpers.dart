@@ -181,9 +181,13 @@ String formatIsoRelative(dynamic value, {DateTime? now, String fallback = '—'}
   if (raw.isEmpty) return ('TBD', 'Not set');
   final parsed = DateTime.tryParse(raw);
   if (parsed == null) {
-    final parts = raw.split('·').map((e) => e.trim()).toList();
-    if (parts.length >= 2) {
-      return (parts[0], parts.sublist(1).join(' · '));
+    final dotParts = raw.split('·').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+    if (dotParts.length >= 2) {
+      return (dotParts[0], dotParts.sublist(1).join(' · '));
+    }
+    final commaParts = raw.split(',').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+    if (commaParts.length >= 2) {
+      return (commaParts[0], commaParts.sublist(1).join(', '));
     }
     return (raw, 'Scheduled');
   }

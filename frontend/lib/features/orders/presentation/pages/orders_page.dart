@@ -72,7 +72,6 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
       activeSection: AdminNavSection.orders,
       pageTitle: 'Orders',
       pageSubtitle: 'Search, filter, update statuses, and send WhatsApp updates',
-      headerBadgeText: 'Live Data',
       headerActions: [
         IconButton(
           key: const Key('orders_refresh_button'),

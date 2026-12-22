@@ -170,6 +170,19 @@ def test_whatsapp_multi_variant_cart_and_order_persistence(wa_client, monkeypatc
     assert len(order_items) == 1
     assert order_items[0].selected_weight == "1 KG"
     assert float(order_items[0].unit_price_snapshot) == 950.0
+    outbound_received = [
+        log
+        for log in db.query(MessageLog)
+        .filter(MessageLog.whatsapp_number == phone, MessageLog.direction == "outbound", MessageLog.message_type == "template")
+        .all()
+        if json.loads(log.payload_json).get("template", {}).get("name") == "order_received"
+    ]
+    assert len(outbound_received) == 1
+    tpl_payload = json.loads(outbound_received[0].payload_json)["template"]
+    assert tpl_payload["language"]["code"] == "en"
+    tpl_params = [p["text"] for p in tpl_payload["components"][0]["parameters"]]
+    assert tpl_params[1] == orders[0].order_number
+    assert tpl_params[2] == "1900"
     db.close()
 
 

@@ -1,17 +1,28 @@
 import json
 import re
 import uuid
+from datetime import date
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.models.conversation import Conversation
+from app.models.conversation import Conversation, Customer
 from app.models.custom_cake import CustomCakeImage, CustomCakeRequest, SupportTicket
 from app.services.backend_client import MainBackendClient
 from app.services.media_service import MediaService
 from app.services.supabase_storage import SupabaseStorageService
+from app.services.template_service import TemplateService, format_plain_amount
 from app.services.whatsapp_client import WhatsAppClient
 from app.utils.pricing import format_weight_label, normalize_cake_code
-from app.utils.scheduling import format_slot_label, get_earliest_order_time, validate_order_datetime
+from app.utils.scheduling import (
+    format_date_slot_label,
+    format_slot_label,
+    get_available_date_options,
+    get_available_time_slots,
+    get_earliest_order_time,
+    get_slot_label,
+    parse_date_only,
+    validate_order_datetime,
+)
 from app.utils.validators import validate_image_bytes, validate_positive_quantity
 
 
@@ -316,13 +327,12 @@ class ConversationFlow:
                 context["fulfilment_type"] = fulfilment
                 self._set_state(conv, "COLLECT_CUSTOMER_DETAILS", context)
                 if fulfilment == "pickup":
-                    earliest = format_slot_label(get_earliest_order_time())
-                    await self.wa.send_text(
+                    await self._send_date_picker(
                         phone,
-                        "Please enter your preferred pickup date and time.\n"
-                        "_(At least *2 hours* prep time needed · Hours: *9:00 AM – 10:00 PM* · Earliest: *{earliest}*, e.g. *Tomorrow 5 PM*.)_".format(
-                            earliest=earliest
-                        ),
+                        conv,
+                        "COLLECT_CUSTOMER_DETAILS",
+                        context,
+                        fulfilment_label="Pickup",
                     )
                 else:
                     await self.wa.send_location_request(
@@ -351,35 +361,38 @@ class ConversationFlow:
                 if loc_err == "ignore":
                     return
                 context["fulfilment_details"] = fulfilment_details
-                self._set_state(conv, "COLLECT_DELIVERY_TIME", context)
-                earliest = format_slot_label(get_earliest_order_time())
-                await self.wa.send_text(
+                await self._send_date_picker(
                     phone,
-                    "Location saved! Please enter your preferred delivery date and time.\n"
-                    "_(At least *2 hours* prep time needed · Hours: *9:00 AM – 10:00 PM* · Earliest: *{earliest}*, e.g. *Tomorrow 6 PM*.)_".format(
-                        earliest=earliest
-                    ),
+                    conv,
+                    "COLLECT_DELIVERY_TIME",
+                    context,
+                    fulfilment_label="Delivery",
+                    intro_prefix="Location saved! ",
                 )
                 return
-            elif text:
-                ok, result = validate_order_datetime(text)
-                if not ok:
-                    await self.wa.send_text(phone, result)
-                    return
-                context["fulfilment_details"] = result
-                context["requested_datetime"] = result
-                await self._send_order_summary(phone, conv, context)
-                return
-            else:
-                return
+            await self._handle_schedule_input(
+                phone,
+                conv,
+                context,
+                reply_id=reply_id,
+                text=text,
+                fulfilment="pickup",
+                state_name="COLLECT_CUSTOMER_DETAILS",
+                is_custom_cake=False,
+            )
+            return
 
-        if conv.state == "COLLECT_DELIVERY_TIME" and text:
-            ok, result = validate_order_datetime(text)
-            if not ok:
-                await self.wa.send_text(phone, result)
-                return
-            context["requested_datetime"] = result
-            await self._send_order_summary(phone, conv, context)
+        if conv.state == "COLLECT_DELIVERY_TIME":
+            await self._handle_schedule_input(
+                phone,
+                conv,
+                context,
+                reply_id=reply_id,
+                text=text,
+                fulfilment="delivery",
+                state_name="COLLECT_DELIVERY_TIME",
+                is_custom_cake=False,
+            )
             return
 
         if conv.state == "AWAITING_CONFIRMATION":
@@ -401,12 +414,23 @@ class ConversationFlow:
                     return
 
                 self._set_state(conv, "MAIN_MENU", {})
-                await self.wa.send_text(
-                    phone,
-                    f"Order Confirmed! Order ID: *{order['order_id']}*\n"
+                customer = self.db.query(Customer).filter(Customer.whatsapp_number == phone).first()
+                customer_name = sender_name or (customer.name if customer else None) or "Customer"
+                plain_amount = format_plain_amount(order["final_total"])
+                fallback_text = (
+                    f"Order received! Order ID: *{order['order_id']}*\n"
                     f"Total: ₹{order['final_total']:.2f}\n"
                     f"Status: {order['status']}\n\n"
-                    "Type *menu* anytime to return to the main menu.",
+                    "Our bakery team will confirm your order shortly. Type *menu* anytime to return to the main menu."
+                )
+                tpl_service = TemplateService(self.db)
+                tpl_service.client = self.wa
+                await tpl_service.send_notification(
+                    whatsapp_number=phone,
+                    template_name="order_received",
+                    variables=[customer_name, order["order_id"], plain_amount],
+                    fallback_text=fallback_text,
+                    force_template=True,
                 )
                 return
             if reply_id == "cancel_flow":
@@ -624,13 +648,12 @@ class ConversationFlow:
                 context["fulfilment_type"] = fulfilment
                 self._set_state(conv, "CUSTOM_CAKE_FULFILMENT_DETAILS", context)
                 if fulfilment == "pickup":
-                    earliest = format_slot_label(get_earliest_order_time())
-                    await self.wa.send_text(
+                    await self._send_date_picker(
                         phone,
-                        "Please enter your preferred pickup date and time.\n"
-                        "_(At least *2 hours* prep time needed · Hours: *9:00 AM – 10:00 PM* · Earliest: *{earliest}*, e.g. *Tomorrow 5 PM*.)_".format(
-                            earliest=earliest
-                        ),
+                        conv,
+                        "CUSTOM_CAKE_FULFILMENT_DETAILS",
+                        context,
+                        fulfilment_label="Pickup",
                     )
                 else:
                     await self.wa.send_location_request(
@@ -664,53 +687,37 @@ class ConversationFlow:
                 if loc_err == "ignore":
                     return
                 context["fulfilment_details"] = fulfilment_details
-                self._set_state(conv, "CUSTOM_CAKE_DELIVERY_TIME", context)
-                earliest = format_slot_label(get_earliest_order_time())
-                await self.wa.send_text(
+                await self._send_date_picker(
                     phone,
-                    "Location saved! Please enter your preferred delivery date and time.\n"
-                    "_(At least *2 hours* prep time needed · Hours: *9:00 AM – 10:00 PM* · Earliest: *{earliest}*, e.g. *Tomorrow 6 PM*.)_".format(
-                        earliest=earliest
-                    ),
+                    conv,
+                    "CUSTOM_CAKE_DELIVERY_TIME",
+                    context,
+                    fulfilment_label="Delivery",
+                    intro_prefix="Location saved! ",
                 )
                 return
-            elif text:
-                ok, result = validate_order_datetime(text)
-                if not ok:
-                    await self.wa.send_text(phone, result)
-                    return
-                context["fulfilment_details"] = result
-                context["requested_datetime"] = result
-            elif reply_id:
-                await self.wa.send_text(
-                    phone,
-                    "That option is from an earlier step and has expired. Please enter your pickup date and time, or type *menu* to cancel.",
-                )
-                return
-            else:
-                return
-
-            summary = self._build_custom_cake_summary(context)
-            self._set_state(conv, "CUSTOM_CAKE_CONFIRM", context)
-            await self.wa.send_buttons(
+            await self._handle_schedule_input(
                 phone,
-                summary,
-                [("cc_submit", "Submit Request"), ("cancel_flow", "Cancel")],
+                conv,
+                context,
+                reply_id=reply_id,
+                text=text,
+                fulfilment="pickup",
+                state_name="CUSTOM_CAKE_FULFILMENT_DETAILS",
+                is_custom_cake=True,
             )
             return
 
-        if conv.state == "CUSTOM_CAKE_DELIVERY_TIME" and text:
-            ok, result = validate_order_datetime(text)
-            if not ok:
-                await self.wa.send_text(phone, result)
-                return
-            context["requested_datetime"] = result
-            summary = self._build_custom_cake_summary(context)
-            self._set_state(conv, "CUSTOM_CAKE_CONFIRM", context)
-            await self.wa.send_buttons(
+        if conv.state == "CUSTOM_CAKE_DELIVERY_TIME":
+            await self._handle_schedule_input(
                 phone,
-                summary,
-                [("cc_submit", "Submit Request"), ("cancel_flow", "Cancel")],
+                conv,
+                context,
+                reply_id=reply_id,
+                text=text,
+                fulfilment="delivery",
+                state_name="CUSTOM_CAKE_DELIVERY_TIME",
+                is_custom_cake=True,
             )
             return
 
@@ -856,13 +863,13 @@ class ConversationFlow:
             "SELECT_QUANTITY": "Please tap *1* or *More* above to choose your quantity, or type *menu* to cancel.",
             "SELECT_QUANTITY_CUSTOM": "Please enter a valid quantity between *2 and 50*, or type *menu* to cancel.",
             "SELECT_FULFILLMENT": "Please tap *Add More*, *Pickup*, or *Home Delivery* above to continue, or type *menu* to cancel.",
-            "COLLECT_DELIVERY_TIME": "Please enter your preferred delivery date and time (at least 2 hours from now, between 9:00 AM and 10:00 PM), or type *menu* to cancel.",
+            "COLLECT_DELIVERY_TIME": "Please tap *Choose Date* / *Choose Slot* above (or type a date and time like *Tomorrow 5 PM*), or type *menu* to cancel.",
             "AWAITING_CONFIRMATION": "Please tap *Confirm Order* or *Cancel* above to continue, or type *menu* to start over.",
             "CUSTOM_CAKE_WEIGHT": "Please tap *Choose Weight* above to pick your cake weight, or type *menu* to cancel.",
             "CUSTOM_CAKE_FLAVOUR": "Please tap *Choose Flavour* above to select a flavour, or type *menu* to cancel.",
             "CUSTOM_CAKE_DETAILS": "Please reply with your cake details (or type *skip* to continue without notes), or type *menu* to cancel.",
             "CUSTOM_CAKE_FULFILMENT": "Please choose *Pickup* or *Home Delivery* above, or type *menu* to cancel.",
-            "CUSTOM_CAKE_DELIVERY_TIME": "Please enter your preferred delivery date and time (at least 2 hours from now, between 9:00 AM and 10:00 PM), or type *menu* to cancel.",
+            "CUSTOM_CAKE_DELIVERY_TIME": "Please tap *Choose Date* / *Choose Slot* above (or type a date and time like *Tomorrow 5 PM*), or type *menu* to cancel.",
             "CUSTOM_CAKE_CONFIRM": "Please tap *Submit Request* or *Cancel* above to continue, or type *menu* to start over.",
             "CUSTOM_CAKE_APPROVAL_PENDING": "Please tap *Accept* or *Reject* on your quotation above, or type *menu* to return to the menu.",
             "MAIN_MENU": "Please tap *Open Menu* above to choose an option, or type *menu* to see the menu again.",
@@ -1227,6 +1234,219 @@ class ConversationFlow:
             phone,
             summary,
             [("confirm_order", "Confirm Order"), ("cancel_flow", "Cancel")],
+        )
+
+    async def _send_date_picker(
+        self,
+        phone: str,
+        conv: Conversation,
+        state_name: str,
+        context: dict,
+        *,
+        fulfilment_label: str,
+        intro_prefix: str = "",
+    ) -> None:
+        context.pop("selected_date", None)
+        context.pop("awaiting_other_date", None)
+        self._set_state(conv, state_name, context)
+        rows = [
+            {"id": iso_id, "title": title[:24], "description": desc[:72]}
+            for iso_id, title, desc in get_available_date_options(days=7)
+        ]
+        rows.append(
+            {
+                "id": "date_other",
+                "title": "Other Date",
+                "description": "Type a later date (e.g. 5 Jan)",
+            }
+        )
+        await self.wa.send_list(
+            to=phone,
+            header=f"{fulfilment_label} Date",
+            body=(
+                f"{intro_prefix}Please choose your preferred {fulfilment_label.lower()} date.\n"
+                "_(At least *2 hours* prep time needed · Hours: *9:00 AM – 10:00 PM*.)_"
+            ),
+            button_label="Choose Date",
+            sections=[{"title": "Available Dates", "rows": rows}],
+        )
+
+    async def _send_time_slot_picker(
+        self,
+        phone: str,
+        conv: Conversation,
+        state_name: str,
+        context: dict,
+        target_date: date,
+        *,
+        fulfilment_label: str,
+    ) -> None:
+        slots = get_available_time_slots(target_date)
+        if not slots:
+            await self._send_date_picker(
+                phone,
+                conv,
+                state_name,
+                context,
+                fulfilment_label=fulfilment_label,
+                intro_prefix="No slots remain for that date. ",
+            )
+            return
+        context["selected_date"] = target_date.isoformat()
+        context.pop("awaiting_other_date", None)
+        self._set_state(conv, state_name, context)
+        rows = [
+            {"id": slot_id, "title": label[:24], "description": f"{target_date.day} {target_date.strftime('%b %Y')}"}
+            for slot_id, label in slots
+        ]
+        rows.append(
+            {
+                "id": "change_date",
+                "title": "Change Date",
+                "description": "Pick a different date",
+            }
+        )
+        date_heading = f"{target_date.strftime('%a')}, {target_date.day} {target_date.strftime('%b')}"
+        await self.wa.send_list(
+            to=phone,
+            header=f"{fulfilment_label} Time",
+            body=f"Date selected: *{date_heading}*\nNow choose your preferred 2-hour {fulfilment_label.lower()} slot:",
+            button_label="Choose Slot",
+            sections=[{"title": "Available Time Slots", "rows": rows}],
+        )
+
+    async def _complete_schedule_selection(
+        self,
+        phone: str,
+        conv: Conversation,
+        context: dict,
+        formatted_slot: str,
+        *,
+        fulfilment: str,
+        is_custom_cake: bool,
+    ) -> None:
+        context.pop("selected_date", None)
+        context.pop("awaiting_other_date", None)
+        if fulfilment == "pickup":
+            context["fulfilment_details"] = formatted_slot
+        context["requested_datetime"] = formatted_slot
+
+        if is_custom_cake:
+            summary = self._build_custom_cake_summary(context)
+            self._set_state(conv, "CUSTOM_CAKE_CONFIRM", context)
+            await self.wa.send_buttons(
+                phone,
+                summary,
+                [("cc_submit", "Submit Request"), ("cancel_flow", "Cancel")],
+            )
+            return
+        await self._send_order_summary(phone, conv, context)
+
+    async def _handle_schedule_input(
+        self,
+        phone: str,
+        conv: Conversation,
+        context: dict,
+        *,
+        reply_id: str | None,
+        text: str,
+        fulfilment: str,
+        state_name: str,
+        is_custom_cake: bool,
+    ) -> None:
+        fulfilment_label = "Pickup" if fulfilment == "pickup" else "Delivery"
+
+        if reply_id == "change_date":
+            await self._send_date_picker(
+                phone, conv, state_name, context, fulfilment_label=fulfilment_label
+            )
+            return
+
+        if reply_id == "date_other":
+            context["awaiting_other_date"] = True
+            self._set_state(conv, state_name, context)
+            await self.wa.send_text(
+                phone,
+                f"Please type your preferred {fulfilment_label.lower()} date (for example, *5 Jan* or *12/01*).",
+            )
+            return
+
+        if reply_id and reply_id.startswith("date_"):
+            raw_iso = reply_id[len("date_"):]
+            try:
+                chosen_date = date.fromisoformat(raw_iso)
+            except ValueError:
+                await self._send_date_picker(
+                    phone, conv, state_name, context, fulfilment_label=fulfilment_label
+                )
+                return
+            await self._send_time_slot_picker(
+                phone, conv, state_name, context, chosen_date, fulfilment_label=fulfilment_label
+            )
+            return
+
+        if reply_id and reply_id.startswith("slot_"):
+            raw_date = context.get("selected_date")
+            slot_label = get_slot_label(reply_id)
+            if not raw_date or not slot_label:
+                await self._send_date_picker(
+                    phone, conv, state_name, context, fulfilment_label=fulfilment_label
+                )
+                return
+            try:
+                chosen_date = date.fromisoformat(raw_date)
+            except ValueError:
+                await self._send_date_picker(
+                    phone, conv, state_name, context, fulfilment_label=fulfilment_label
+                )
+                return
+            valid_ids = {sid for sid, _ in get_available_time_slots(chosen_date)}
+            if reply_id not in valid_ids:
+                await self._send_time_slot_picker(
+                    phone, conv, state_name, context, chosen_date, fulfilment_label=fulfilment_label
+                )
+                return
+            await self._complete_schedule_selection(
+                phone,
+                conv,
+                context,
+                format_date_slot_label(chosen_date, slot_label),
+                fulfilment=fulfilment,
+                is_custom_cake=is_custom_cake,
+            )
+            return
+
+        if reply_id:
+            await self.wa.send_text(
+                phone,
+                f"That option is from an earlier step and has expired. Please choose your {fulfilment_label.lower()} date/time above, or type *menu* to cancel.",
+            )
+            return
+
+        if not text:
+            return
+
+        if context.get("awaiting_other_date"):
+            ok, parsed = parse_date_only(text)
+            if not ok:
+                await self.wa.send_text(phone, str(parsed))
+                return
+            await self._send_time_slot_picker(
+                phone, conv, state_name, context, parsed, fulfilment_label=fulfilment_label
+            )
+            return
+
+        ok, result = validate_order_datetime(text)
+        if not ok:
+            await self.wa.send_text(phone, result)
+            return
+        await self._complete_schedule_selection(
+            phone,
+            conv,
+            context,
+            result,
+            fulfilment=fulfilment,
+            is_custom_cake=is_custom_cake,
         )
 
     @classmethod
