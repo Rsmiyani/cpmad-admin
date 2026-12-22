@@ -142,10 +142,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Order Completed'), findsOneWidget);
 
-    // Return to Orders list
+    // Return to Orders list -> completed BB-1048 is now hidden by default
     await tester.tap(find.byKey(const Key('back_to_orders_button')));
     await tester.pumpAndSettle();
-    expect(find.text('Showing 8 of 8 orders'), findsOneWidget);
+    expect(find.text('Showing 7 of 8 orders'), findsOneWidget);
+    expect(find.byKey(const Key('view_order_BB-1048')), findsNothing);
+    expect(find.byKey(const Key('unread_dot_BB-1048')), findsNothing);
   });
 
   testWidgets('Custom cake order detail renders reference photos and flavour',
@@ -163,7 +165,10 @@ void main() {
     await tester.tap(find.byKey(const Key('nav_orders')));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byKey(const Key('view_order_BB-1047')));
+    final customOrderBtn = find.byKey(const Key('view_order_BB-1047'));
+    await tester.ensureVisible(customOrderBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(customOrderBtn);
     await tester.pumpAndSettle();
 
     expect(find.text('Custom Cake Reference (BB-CUSTOM-2A6137)'), findsOneWidget);
@@ -241,6 +246,75 @@ void main() {
     expect(find.byKey(const Key('action_sending_banner')), findsNothing);
     expect(find.text('Sending...'), findsNothing);
     expect(find.text('Step 2 of 6 · Collect Payment'), findsOneWidget);
+  });
+
+  testWidgets(
+      'Unchecked badge drops on open, orders sort by due time, and Completed/Date filters work',
+      (tester) async {
+    tester.view.physicalSize = const Size(1440, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final repo = FakeAuthRepository(initialAdmin: _testAdmin());
+    addTearDown(repo.dispose);
+
+    await tester.pumpWidget(_buildAuthenticatedApp(repo));
+    await tester.pumpAndSettle();
+
+    final container =
+        ProviderScope.containerOf(tester.element(find.byKey(const Key('nav_orders'))));
+    final initialUnchecked = container.read(uncheckedOrdersCountProvider);
+    expect(initialUnchecked, greaterThan(0));
+
+    await tester.tap(find.byKey(const Key('nav_orders')));
+    await tester.pumpAndSettle();
+
+    // Unchecked dot is shown before opening BB-1048
+    expect(find.byKey(const Key('unread_dot_BB-1048')), findsOneWidget);
+
+    // Open BB-1048 -> badge count immediately drops by 1 and unread dot clears
+    await tester.tap(find.byKey(const Key('view_order_BB-1048')));
+    await tester.pumpAndSettle();
+    expect(container.read(uncheckedOrdersCountProvider), initialUnchecked - 1);
+
+    await tester.tap(find.byKey(const Key('back_to_orders_button')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('unread_dot_BB-1048')), findsNothing);
+
+    // Default active list excludes Completed orders and stays sorted earliest-first
+    final activeList = container.read(filteredOrdersProvider).requireValue;
+    expect(
+      activeList.every((o) => o.orderStatus != OrdersStatus.completed),
+      isTrue,
+    );
+    for (var i = 0; i < activeList.length - 1; i++) {
+      final a = parseOrderScheduleDateTime(activeList[i]);
+      final b = parseOrderScheduleDateTime(activeList[i + 1]);
+      if (a != null && b != null) {
+        expect(a.isAfter(b), isFalse);
+      } else if (a == null) {
+        expect(b, isNull);
+      }
+    }
+
+    // Applying a Date filter narrows strictly to matching date key
+    final targetKey = orderDateKey(activeList.first);
+    container.read(ordersFilterProvider.notifier).state =
+        OrdersFilterState(dateFilter: targetKey);
+    await tester.pumpAndSettle();
+    final dateFiltered = container.read(filteredOrdersProvider).requireValue;
+    expect(dateFiltered, isNotEmpty);
+    expect(dateFiltered.every((o) => orderDateKey(o) == targetKey), isTrue);
+
+    // Selecting Completed explicitly shows Completed orders
+    container.read(ordersFilterProvider.notifier).state =
+        const OrdersFilterState(statusFilter: OrdersStatus.completed);
+    await tester.pumpAndSettle();
+    final completedFiltered = container.read(filteredOrdersProvider).requireValue;
+    expect(
+      completedFiltered.every((o) => o.orderStatus == OrdersStatus.completed),
+      isTrue,
+    );
   });
 }
 

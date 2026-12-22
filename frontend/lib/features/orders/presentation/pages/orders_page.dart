@@ -41,7 +41,14 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
     final allOrdersAsync = ref.watch(ordersControllerProvider);
     final filteredOrdersAsync = ref.watch(filteredOrdersProvider);
     final filter = ref.watch(ordersFilterProvider);
+    final dateOptions = ref.watch(orderDateOptionsProvider);
+    final checkedOrders = ref.watch(checkedOrdersProvider);
     final textTheme = Theme.of(context).textTheme;
+
+    bool isUnchecked(OrderRecord o) =>
+        o.orderStatus != OrdersStatus.completed &&
+        o.orderStatus != OrdersStatus.cancelled &&
+        !checkedOrders.contains(o.orderNumber.toUpperCase());
 
     void setFilter(OrdersFilterState next) {
       ref.read(ordersFilterProvider.notifier).state = next;
@@ -242,7 +249,7 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
                                 items: [
                                   const DropdownMenuItem<OrdersStatus?>(
                                     value: null,
-                                    child: Text('All Statuses'),
+                                    child: Text('Active Orders'),
                                   ),
                                   ...OrdersStatus.values.map(
                                     (s) => DropdownMenuItem<OrdersStatus?>(
@@ -255,6 +262,79 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
                                   val == null
                                       ? filter.copyWith(clearStatus: true)
                                       : filter.copyWith(statusFilter: val),
+                                ),
+                              );
+
+                              final effectiveDateOptions = <String>[
+                                ...dateOptions,
+                                if (filter.dateFilter != null &&
+                                    !dateOptions.contains(filter.dateFilter!))
+                                  filter.dateFilter!,
+                              ];
+                              final dateDropdown = _CompactDropdown<String?>(
+                                key: const Key('orders_date_filter'),
+                                label: 'Date',
+                                value: filter.dateFilter,
+                                items: [
+                                  const DropdownMenuItem<String?>(
+                                    value: null,
+                                    child: Text('All Dates'),
+                                  ),
+                                  ...effectiveDateOptions.map(
+                                    (k) => DropdownMenuItem<String?>(
+                                      value: k,
+                                      child: Text(formatOrderDateFilterLabel(k)),
+                                    ),
+                                  ),
+                                ],
+                                onChanged: (val) => setFilter(
+                                  val == null
+                                      ? filter.copyWith(clearDate: true)
+                                      : filter.copyWith(dateFilter: val),
+                                ),
+                              );
+
+                              final datePickerBtn = Tooltip(
+                                message: 'Pick a specific date',
+                                child: IconButton(
+                                  key: const Key('orders_date_picker_button'),
+                                  onPressed: () async {
+                                    final now = DateTime.now();
+                                    final initial = filter.dateFilter != null &&
+                                            filter.dateFilter != 'TBD'
+                                        ? (DateTime.tryParse(filter.dateFilter!) ??
+                                            now)
+                                        : now;
+                                    final picked = await showDatePicker(
+                                      context: context,
+                                      initialDate: initial,
+                                      firstDate: DateTime(now.year - 1),
+                                      lastDate: DateTime(now.year + 2),
+                                    );
+                                    if (picked == null) return;
+                                    setFilter(
+                                      filter.copyWith(
+                                        dateFilter: dateKeyFromDateTime(picked),
+                                      ),
+                                    );
+                                  },
+                                  icon: const Icon(Icons.calendar_month_outlined),
+                                  color: filter.dateFilter != null
+                                      ? BakeBridgeColors.primaryHover
+                                      : BakeBridgeColors.textMuted,
+                                  style: IconButton.styleFrom(
+                                    side: BorderSide(
+                                      color: filter.dateFilter != null
+                                          ? BakeBridgeColors.primary
+                                          : BakeBridgeColors.border,
+                                    ),
+                                    minimumSize: const Size(46, 48),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(
+                                        BakeBridgeTheme.radius,
+                                      ),
+                                    ),
+                                  ),
                                 ),
                               );
 
@@ -309,12 +389,16 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
                               if (wide) {
                                 return Row(
                                   children: [
-                                    Expanded(flex: 4, child: searchField),
-                                    const SizedBox(width: 12),
+                                    Expanded(flex: 3, child: searchField),
+                                    const SizedBox(width: 10),
+                                    Expanded(flex: 2, child: dateDropdown),
+                                    const SizedBox(width: 6),
+                                    datePickerBtn,
+                                    const SizedBox(width: 10),
                                     Expanded(flex: 2, child: statusDropdown),
-                                    const SizedBox(width: 12),
+                                    const SizedBox(width: 10),
                                     Expanded(flex: 2, child: paymentDropdown),
-                                    const SizedBox(width: 12),
+                                    const SizedBox(width: 10),
                                     Expanded(flex: 2, child: fulfilmentDropdown),
                                   ],
                                 );
@@ -327,7 +411,10 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
                                   Wrap(
                                     spacing: 12,
                                     runSpacing: 12,
+                                    crossAxisAlignment: WrapCrossAlignment.center,
                                     children: [
+                                      SizedBox(width: 180, child: dateDropdown),
+                                      datePickerBtn,
                                       SizedBox(width: 180, child: statusDropdown),
                                       SizedBox(width: 180, child: paymentDropdown),
                                       SizedBox(width: 180, child: fulfilmentDropdown),
@@ -400,7 +487,9 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
                                   ),
                                 ),
                                 Text(
-                                  'Click any order to view details & WhatsApp actions',
+                                  filter.statusFilter == null
+                                      ? 'Sorted by earliest due time · Completed hidden (use Status filter to view)'
+                                      : 'Sorted by earliest due time',
                                   style: textTheme.bodySmall?.copyWith(
                                     color: BakeBridgeColors.textMuted,
                                   ),
@@ -444,6 +533,7 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
                                               padding: const EdgeInsets.only(bottom: 12),
                                               child: _MobileOrderCard(
                                                 order: order,
+                                                isUnread: isUnchecked(order),
                                                 onOpen: () => context.go(
                                                   '/orders/${order.orderNumber}',
                                                 ),
@@ -585,14 +675,37 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
                                                     crossAxisAlignment:
                                                         CrossAxisAlignment.start,
                                                     children: [
-                                                      Text(
-                                                        order.orderNumber,
-                                                        style: textTheme.labelLarge
-                                                            ?.copyWith(
-                                                          fontWeight: FontWeight.w800,
-                                                          color: BakeBridgeColors
-                                                              .primaryHover,
-                                                        ),
+                                                      Row(
+                                                        mainAxisSize: MainAxisSize.min,
+                                                        children: [
+                                                          if (isUnchecked(order)) ...[
+                                                            Container(
+                                                              key: Key(
+                                                                'unread_dot_${order.orderNumber}',
+                                                              ),
+                                                              width: 8,
+                                                              height: 8,
+                                                              decoration: const BoxDecoration(
+                                                                color: BakeBridgeColors.primary,
+                                                                shape: BoxShape.circle,
+                                                              ),
+                                                            ),
+                                                            const SizedBox(width: 6),
+                                                          ],
+                                                          Flexible(
+                                                            child: Text(
+                                                              order.orderNumber,
+                                                              maxLines: 1,
+                                                              overflow: TextOverflow.ellipsis,
+                                                              style: textTheme.labelLarge
+                                                                  ?.copyWith(
+                                                                fontWeight: FontWeight.w800,
+                                                                color: BakeBridgeColors
+                                                                    .primaryHover,
+                                                              ),
+                                                            ),
+                                                          ),
+                                                        ],
                                                       ),
                                                       if (order.isCustomCake)
                                                         Container(
@@ -932,11 +1045,13 @@ class _MobileOrderCard extends StatelessWidget {
   const _MobileOrderCard({
     required this.order,
     required this.onOpen,
+    this.isUnread = false,
     this.onQuickConfirm,
   });
 
   final OrderRecord order;
   final VoidCallback onOpen;
+  final bool isUnread;
   final VoidCallback? onQuickConfirm;
 
   @override
@@ -950,13 +1065,29 @@ class _MobileOrderCard extends StatelessWidget {
         decoration: BoxDecoration(
           color: BakeBridgeColors.background,
           borderRadius: BorderRadius.circular(BakeBridgeTheme.radius),
-          border: Border.all(color: BakeBridgeColors.border),
+          border: Border.all(
+            color: isUnread
+                ? BakeBridgeColors.primary.withValues(alpha: 0.55)
+                : BakeBridgeColors.border,
+          ),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
               children: [
+                if (isUnread) ...[
+                  Container(
+                    key: Key('unread_dot_${order.orderNumber}'),
+                    width: 8,
+                    height: 8,
+                    decoration: const BoxDecoration(
+                      color: BakeBridgeColors.primary,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                ],
                 Expanded(
                   child: Text(
                     '${order.orderNumber} · ${order.customerName}',

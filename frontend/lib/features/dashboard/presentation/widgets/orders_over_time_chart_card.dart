@@ -75,38 +75,41 @@ class OrdersOverTimeChartCard extends StatelessWidget {
                   borderRadius: BorderRadius.circular(12),
                   border: Border.all(color: BakeBridgeColors.border),
                 ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: TimeRangeFilter.values.map((range) {
-                    final isSelected = range == selectedRange;
-                    return InkWell(
-                      key: Key('range_tab_${range.name}'),
-                      borderRadius: BorderRadius.circular(9),
-                      onTap: () => onRangeChanged(range),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 180),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 6,
-                        ),
-                        decoration: BoxDecoration(
-                          color: isSelected
-                              ? BakeBridgeColors.primary
-                              : Colors.transparent,
-                          borderRadius: BorderRadius.circular(9),
-                        ),
-                        child: Text(
-                          range.label,
-                          style: textTheme.labelMedium?.copyWith(
-                            fontWeight: FontWeight.w700,
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: TimeRangeFilter.values.map((range) {
+                      final isSelected = range == selectedRange;
+                      return InkWell(
+                        key: Key('range_tab_${range.name}'),
+                        borderRadius: BorderRadius.circular(9),
+                        onTap: () => onRangeChanged(range),
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 180),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
                             color: isSelected
-                                ? Colors.white
-                                : BakeBridgeColors.textMuted,
+                                ? BakeBridgeColors.primary
+                                : Colors.transparent,
+                            borderRadius: BorderRadius.circular(9),
+                          ),
+                          child: Text(
+                            range.label,
+                            style: textTheme.labelMedium?.copyWith(
+                              fontWeight: FontWeight.w700,
+                              color: isSelected
+                                  ? Colors.white
+                                  : BakeBridgeColors.textMuted,
+                            ),
                           ),
                         ),
-                      ),
-                    );
-                  }).toList(),
+                      );
+                    }).toList(),
+                  ),
                 ),
               ),
             ],

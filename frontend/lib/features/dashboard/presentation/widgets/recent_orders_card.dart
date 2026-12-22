@@ -34,27 +34,29 @@ class RecentOrdersCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Recent Orders',
-                    style: textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w800,
-                      color: BakeBridgeColors.text,
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Recent Orders',
+                      style: textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w800,
+                        color: BakeBridgeColors.text,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    'Latest WhatsApp & bakery orders with payment status',
-                    style: textTheme.bodySmall?.copyWith(
-                      color: BakeBridgeColors.textMuted,
+                    const SizedBox(height: 2),
+                    Text(
+                      'Latest WhatsApp & bakery orders with payment status',
+                      style: textTheme.bodySmall?.copyWith(
+                        color: BakeBridgeColors.textMuted,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
+              const SizedBox(width: 8),
               TextButton(
                 onPressed: onViewAll ??
                     () => onOrderTap('Order Management page will connect next.'),
@@ -208,15 +210,19 @@ class _MobileOrderTile extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  '${row.id} · ${row.customerName}',
-                  style: textTheme.labelLarge?.copyWith(
-                    fontWeight: FontWeight.w800,
-                    color: BakeBridgeColors.text,
+                Expanded(
+                  child: Text(
+                    '${row.id} · ${row.customerName}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.labelLarge?.copyWith(
+                      fontWeight: FontWeight.w800,
+                      color: BakeBridgeColors.text,
+                    ),
                   ),
                 ),
+                const SizedBox(width: 8),
                 Text(
                   formatInr(row.amount),
                   style: textTheme.labelLarge?.copyWith(

@@ -5,19 +5,70 @@
 
   <meta charset="UTF-8">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="BakeBridge Admin Portal — Secure administrator authentication and operations dashboard.">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="description" content="BakeBridge Admin Portal — Bakery orders, customers, and inquiries management.">
+  <meta name="theme-color" content="#FF8A00">
 
   <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
-  <meta name="apple-mobile-web-app-title" content="BakeBridge Admin">
+  <meta name="apple-mobile-web-app-title" content="BakeBridge">
   <link rel="apple-touch-icon" href="icons/Icon-192.png">
-  <link rel="icon" type="image/png" href="favicon.png"/>
+  <link rel="icon" type="image/png" href="favicon.png">
 
   <title>BakeBridge Admin</title>
   <link rel="manifest" href="manifest.json">
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background-color: #FFF8EF;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    #bb-splash {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 16px;
+      background-color: #FFF8EF;
+      transition: opacity 0.25s ease;
+    }
+    #bb-splash img {
+      height: 92px;
+      width: auto;
+      object-fit: contain;
+    }
+    .bb-spinner {
+      width: 28px;
+      height: 28px;
+      border: 3px solid #FFF0DB;
+      border-top-color: #FF8A00;
+      border-radius: 50%;
+      animation: bb-spin 0.8s linear infinite;
+    }
+    @keyframes bb-spin {
+      to { transform: rotate(360deg); }
+    }
+  </style>
 </head>
-<body style="background-color: #FFF8EF; margin: 0;">
+<body>
+  <div id="bb-splash" aria-label="Loading BakeBridge Admin">
+    <img src="icons/Icon-192.png" alt="BakeBridge">
+    <div class="bb-spinner"></div>
+  </div>
+  <script>
+    window.addEventListener('flutter-first-frame', function () {
+      var splash = document.getElementById('bb-splash');
+      if (splash) {
+        splash.style.opacity = '0';
+        setTimeout(function () { splash.remove(); }, 260);
+      }
+    });
+  </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>

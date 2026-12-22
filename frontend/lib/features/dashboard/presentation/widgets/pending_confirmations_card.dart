@@ -41,7 +41,10 @@ class PendingConfirmationsCard extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         Text(
                           'Pending Confirmations',
@@ -50,7 +53,6 @@ class PendingConfirmationsCard extends StatelessWidget {
                             color: BakeBridgeColors.text,
                           ),
                         ),
-                        const SizedBox(width: 8),
                         Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 9,
@@ -106,7 +108,7 @@ class PendingConfirmationsCard extends StatelessWidget {
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     ConstrainedBox(
-                      constraints: const BoxConstraints(minWidth: 220, maxWidth: 420),
+                      constraints: const BoxConstraints(maxWidth: 420),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -150,8 +152,10 @@ class PendingConfirmationsCard extends StatelessWidget {
                         ],
                       ),
                     ),
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         Text(
                           formatInr(order.amount),
@@ -160,7 +164,6 @@ class PendingConfirmationsCard extends StatelessWidget {
                             color: BakeBridgeColors.text,
                           ),
                         ),
-                        const SizedBox(width: 12),
                         OutlinedButton(
                           onPressed: () {
                             if (onOpenOrder != null) {
@@ -177,7 +180,6 @@ class PendingConfirmationsCard extends StatelessWidget {
                           ),
                           child: const Text('Details'),
                         ),
-                        const SizedBox(width: 8),
                         ElevatedButton.icon(
                           onPressed: () => onActionTap(
                             'Confirming ${order.id} will send WhatsApp order_confirmation once Supabase is linked.',

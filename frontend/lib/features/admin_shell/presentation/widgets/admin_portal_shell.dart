@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -7,6 +9,7 @@ import 'package:bakebridge_admin/features/auth/data/models/admin_user.dart';
 import 'package:bakebridge_admin/features/auth/presentation/providers/auth_provider.dart';
 import 'package:bakebridge_admin/features/auth/presentation/widgets/bakebridge_logo.dart';
 import 'package:bakebridge_admin/features/inquiries/presentation/providers/inquiries_provider.dart';
+import 'package:bakebridge_admin/features/orders/presentation/providers/orders_provider.dart';
 
 enum AdminNavSection { dashboard, orders, customers, inquiries }
 
@@ -40,7 +43,7 @@ void showAdminError(BuildContext context, String message) {
   );
 }
 
-class AdminPortalShell extends ConsumerWidget {
+class AdminPortalShell extends ConsumerStatefulWidget {
   const AdminPortalShell({
     super.key,
     required this.activeSection,
@@ -61,8 +64,40 @@ class AdminPortalShell extends ConsumerWidget {
   final Widget body;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<AdminPortalShell> createState() => _AdminPortalShellState();
+}
+
+class _AdminPortalShellState extends ConsumerState<AdminPortalShell> {
+  Timer? _badgePollTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _badgePollTimer = Timer.periodic(const Duration(seconds: 45), (_) {
+      if (!mounted) return;
+      ref.read(ordersControllerProvider.notifier).refreshSilently();
+      ref.read(inquiriesControllerProvider.notifier).refreshSilently();
+    });
+  }
+
+  @override
+  void dispose() {
+    _badgePollTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final activeSection = widget.activeSection;
+    final pageTitle = widget.pageTitle;
+    final pageSubtitle = widget.pageSubtitle;
+    final mobileTitle = widget.mobileTitle;
+    final headerLeading = widget.headerLeading;
+    final headerActions = widget.headerActions;
+    final body = widget.body;
+
     final authState = ref.watch(authControllerProvider);
+    final uncheckedOrdersCount = ref.watch(uncheckedOrdersCountProvider);
     final openInquiriesCount = ref.watch(openInquiriesCountProvider);
     final isCollapsed = ref.watch(sidebarCollapsedProvider);
     final admin = authState.adminUser;
@@ -84,6 +119,7 @@ class AdminPortalShell extends ConsumerWidget {
                   activeSection: activeSection,
                   admin: admin,
                   isBusy: authState.isBusy,
+                  uncheckedOrdersCount: uncheckedOrdersCount,
                   openInquiriesCount: openInquiriesCount,
                   isCollapsed: isCollapsed,
                   onToggleCollapse: handleToggleSidebar,
@@ -157,6 +193,7 @@ class AdminPortalShell extends ConsumerWidget {
               activeSection: activeSection,
               admin: admin,
               isBusy: authState.isBusy,
+              uncheckedOrdersCount: uncheckedOrdersCount,
               openInquiriesCount: openInquiriesCount,
               isCollapsed: false,
               onSignOut: handleSignOut,
@@ -254,6 +291,7 @@ class _AdminSidebar extends StatelessWidget {
     required this.activeSection,
     required this.admin,
     required this.isBusy,
+    required this.uncheckedOrdersCount,
     required this.openInquiriesCount,
     required this.isCollapsed,
     required this.onSignOut,
@@ -264,6 +302,7 @@ class _AdminSidebar extends StatelessWidget {
   final AdminNavSection activeSection;
   final AdminUser? admin;
   final bool isBusy;
+  final int uncheckedOrdersCount;
   final int openInquiriesCount;
   final bool isCollapsed;
   final VoidCallback onSignOut;
@@ -411,6 +450,9 @@ class _AdminSidebar extends StatelessWidget {
                         label: 'Orders',
                         isActive: activeSection == AdminNavSection.orders,
                         isCollapsed: compact,
+                        badge: uncheckedOrdersCount > 0
+                            ? '$uncheckedOrdersCount'
+                            : null,
                         onTap: () => _navigate(
                           context,
                           AdminNavSection.orders,

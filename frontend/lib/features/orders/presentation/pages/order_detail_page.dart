@@ -24,6 +24,30 @@ class OrderDetailPage extends ConsumerStatefulWidget {
 class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
   String? _sendingTemplate;
 
+  @override
+  void initState() {
+    super.initState();
+    _markCurrentOrderChecked();
+  }
+
+  @override
+  void didUpdateWidget(covariant OrderDetailPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.orderNumber != widget.orderNumber) {
+      _markCurrentOrderChecked();
+    }
+  }
+
+  void _markCurrentOrderChecked() {
+    Future.microtask(() {
+      if (mounted) {
+        ref
+            .read(checkedOrdersProvider.notifier)
+            .markChecked(widget.orderNumber);
+      }
+    });
+  }
+
   Future<void> _openMapsUrl(BuildContext context, String url) async {
     final uri = Uri.tryParse(url);
     if (uri == null) return;

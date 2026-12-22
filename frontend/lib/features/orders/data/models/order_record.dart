@@ -369,18 +369,21 @@ class OrdersFilterState {
     this.statusFilter,
     this.paymentFilter,
     this.fulfillmentFilter,
+    this.dateFilter,
   });
 
   final String searchQuery;
   final OrdersStatus? statusFilter;
   final OrderPaymentStatus? paymentFilter;
   final OrderFulfillmentType? fulfillmentFilter;
+  final String? dateFilter; // YYYY-MM-DD or 'TBD'
 
   bool get hasActiveFilters =>
       searchQuery.trim().isNotEmpty ||
       statusFilter != null ||
       paymentFilter != null ||
-      fulfillmentFilter != null;
+      fulfillmentFilter != null ||
+      dateFilter != null;
 
   OrdersFilterState copyWith({
     String? searchQuery,
@@ -390,6 +393,8 @@ class OrdersFilterState {
     bool clearPayment = false,
     OrderFulfillmentType? fulfillmentFilter,
     bool clearFulfillment = false,
+    String? dateFilter,
+    bool clearDate = false,
   }) {
     return OrdersFilterState(
       searchQuery: searchQuery ?? this.searchQuery,
@@ -399,6 +404,7 @@ class OrdersFilterState {
       fulfillmentFilter: clearFulfillment
           ? null
           : (fulfillmentFilter ?? this.fulfillmentFilter),
+      dateFilter: clearDate ? null : (dateFilter ?? this.dateFilter),
     );
   }
 }
