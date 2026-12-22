@@ -48,6 +48,12 @@ class Settings(BaseSettings):
     internal_api_key: str = ""
     use_mock_main_backend: bool = True
 
+    # Razorpay Payment Links
+    razorpay_key_id: str = ""
+    razorpay_key_secret: str = ""
+    razorpay_webhook_secret: str = ""
+    razorpay_callback_base_url: str = "https://api.bakebridge.shop"
+
     @field_validator("cors_origins", mode="before")
     @classmethod
     def parse_cors_origins(cls, value: Any) -> list[str]:

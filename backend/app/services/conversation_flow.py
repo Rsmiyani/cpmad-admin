@@ -5,10 +5,12 @@ from datetime import date
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.models.bakery import Order
 from app.models.conversation import Conversation, Customer
 from app.models.custom_cake import CustomCakeImage, CustomCakeRequest, SupportTicket
 from app.services.backend_client import MainBackendClient
 from app.services.media_service import MediaService
+from app.services.razorpay_service import RazorpayService
 from app.services.supabase_storage import SupabaseStorageService
 from app.services.template_service import TemplateService, format_plain_amount
 from app.services.whatsapp_client import WhatsAppClient
@@ -432,6 +434,30 @@ class ConversationFlow:
                     fallback_text=fallback_text,
                     force_template=True,
                 )
+
+                rzp = RazorpayService(self.db)
+                if rzp.is_configured:
+                    order_obj = (
+                        self.db.query(Order)
+                        .filter(Order.order_number == order["order_id"])
+                        .first()
+                    )
+                    link = await rzp.create_payment_link(order_obj, customer) if order_obj else None
+                    if link and link.get("short_url"):
+                        await self.wa.send_text(
+                            phone,
+                            "Please complete your payment to automatically confirm your order:\n\n"
+                            f"Order ID: *{order['order_id']}*\n"
+                            f"Amount: *₹{plain_amount}*\n\n"
+                            f"Pay securely via Razorpay:\n{link['short_url']}\n\n"
+                            "As soon as payment is done, you'll receive your payment receipt and order confirmation here automatically.",
+                        )
+                    else:
+                        await self.wa.send_text(
+                            phone,
+                            f"We couldn't generate your payment link right now for order *{order['order_id']}*. "
+                            "Our bakery team will share it with you shortly.",
+                        )
                 return
             if reply_id == "cancel_flow":
                 await self._send_main_menu(phone, conv)

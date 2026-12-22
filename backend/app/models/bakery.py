@@ -98,6 +98,9 @@ class Order(Base):
     order_status = Column(String(32), nullable=False, default="PENDING")
     order_source = Column(String(20), nullable=False, default="whatsapp")  # whatsapp | admin | pwa
     idempotency_key = Column(String(128), unique=True, nullable=True, index=True)
+    razorpay_payment_link_id = Column(String(64), nullable=True, index=True)
+    razorpay_payment_link_url = Column(String(500), nullable=True)
+    razorpay_payment_id = Column(String(64), nullable=True, index=True)
     created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow)
 
