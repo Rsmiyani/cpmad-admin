@@ -431,11 +431,11 @@ class ConversationFlow:
                     if link and link.get("short_url"):
                         await self.wa.send_text(
                             phone,
-                            "Please complete your payment to automatically confirm your order:\n\n"
+                            "Please complete your payment to confirm your order:\n\n"
                             f"Order ID: *{order['order_id']}*\n"
                             f"Amount: *₹{plain_amount}*\n\n"
                             f"Pay securely via Razorpay:\n{link['short_url']}\n\n"
-                            "As soon as payment is done, you'll receive your payment receipt and order confirmation here automatically.",
+                            "As soon as payment is done, you'll receive your payment receipt and order confirmation here.",
                         )
                     else:
                         await self.wa.send_text(
