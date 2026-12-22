@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import hmac
 import logging
@@ -241,8 +242,9 @@ class RazorpayService:
         )
         sent_templates.append("payment_received")
 
-        # 2. Order confirmation MUST be sent second (no manual admin confirmation needed)
+        # 2. Order confirmation MUST be sent second (short gap preserves WhatsApp delivery order)
         if auto_confirmed:
+            await asyncio.sleep(2.0)
             confirm_vars = build_order_template_variables(order, customer_name, "order_confirmation")
             await tpl_service.send_notification(
                 whatsapp_number=customer.whatsapp_number,

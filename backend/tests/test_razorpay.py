@@ -365,9 +365,12 @@ def test_whatsapp_confirm_order_sends_razorpay_payment_link(rzp_client, monkeypa
         .order_by(MessageLog.id.asc())
         .all()
     )
-    last_two = logs[-2:]
-    assert last_two[0].message_type == "template"
-    assert json.loads(last_two[0].payload_json)["template"]["name"] == "order_received"
-    assert last_two[1].message_type == "text"
-    assert "https://rzp.io/i/mock900" in json.loads(last_two[1].payload_json)["text"]["body"]
+    assert logs[-1].message_type == "text"
+    assert "https://rzp.io/i/mock900" in json.loads(logs[-1].payload_json)["text"]["body"]
+    order_received_logs = [
+        l for l in logs
+        if l.message_type == "template"
+        and json.loads(l.payload_json)["template"]["name"] == "order_received"
+    ]
+    assert len(order_received_logs) == 0
     db.close()

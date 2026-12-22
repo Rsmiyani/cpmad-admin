@@ -419,21 +419,6 @@ class ConversationFlow:
                 customer = self.db.query(Customer).filter(Customer.whatsapp_number == phone).first()
                 customer_name = sender_name or (customer.name if customer else None) or "Customer"
                 plain_amount = format_plain_amount(order["final_total"])
-                fallback_text = (
-                    f"Order received! Order ID: *{order['order_id']}*\n"
-                    f"Total: ₹{order['final_total']:.2f}\n"
-                    f"Status: {order['status']}\n\n"
-                    "Our bakery team will confirm your order shortly. Type *menu* anytime to return to the main menu."
-                )
-                tpl_service = TemplateService(self.db)
-                tpl_service.client = self.wa
-                await tpl_service.send_notification(
-                    whatsapp_number=phone,
-                    template_name="order_received",
-                    variables=[customer_name, order["order_id"], plain_amount],
-                    fallback_text=fallback_text,
-                    force_template=True,
-                )
 
                 rzp = RazorpayService(self.db)
                 if rzp.is_configured:
@@ -455,9 +440,26 @@ class ConversationFlow:
                     else:
                         await self.wa.send_text(
                             phone,
-                            f"We couldn't generate your payment link right now for order *{order['order_id']}*. "
-                            "Our bakery team will share it with you shortly.",
+                            f"Order *{order['order_id']}* received (₹{plain_amount}).\n\n"
+                            "We couldn't generate your payment link right now. Our bakery team will share it with you shortly.",
                         )
+                    return
+
+                fallback_text = (
+                    f"Order received! Order ID: *{order['order_id']}*\n"
+                    f"Total: ₹{order['final_total']:.2f}\n"
+                    f"Status: {order['status']}\n\n"
+                    "Our bakery team will confirm your order shortly. Type *menu* anytime to return to the main menu."
+                )
+                tpl_service = TemplateService(self.db)
+                tpl_service.client = self.wa
+                await tpl_service.send_notification(
+                    whatsapp_number=phone,
+                    template_name="order_received",
+                    variables=[customer_name, order["order_id"], plain_amount],
+                    fallback_text=fallback_text,
+                    force_template=True,
+                )
                 return
             if reply_id == "cancel_flow":
                 await self._send_main_menu(phone, conv)
