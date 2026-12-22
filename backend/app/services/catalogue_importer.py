@@ -1,6 +1,15 @@
+from decimal import Decimal
+import json
+from pathlib import Path
+
 from sqlalchemy.orm import Session
 
-from app.models.bakery import Product, ProductVariant
+from app.models.bakery import Category, Product, ProductVariant
+from app.utils.pricing import (
+    DEFAULT_MAX_WEIGHT_G,
+    DEFAULT_WEIGHT_STEP_G,
+    format_weight_label,
+)
 
 # Extracted from the 13-page scanned BakeBridge cake catalogue PDF.
 # Handwritten prices are intentionally omitted (price=None, is_active=False, needs_review=True).
@@ -127,4 +136,155 @@ def import_catalogue(db: Session) -> dict:
         "skipped_existing": skipped_existing,
         "duplicates_flagged": duplicates_flagged,
         "missing_codes": ["GK-88"],
+    }
+
+
+def import_catalogue_from_json(
+    db: Session,
+    json_path: str | Path,
+    *,
+    activate_priced: bool = True,
+) -> dict:
+    """Import BakeBridge_Cakes.json using Option A proportional pricing (1 base row per cake).
+
+    Keeps only: cake_code, listed_weight_g (min_weight_g), listed_price_inr (base_price),
+    price_status, and pdf_page. Discards derived/layout fields.
+    Deduplicates repeated cake_code entries by keeping the lowest minimum weight row.
+    """
+    raw = json.loads(Path(json_path).read_text(encoding="utf-8"))
+    entries = raw.get("cakes", []) if isinstance(raw, dict) else raw
+
+    # Ensure Catalogue Cakes category exists
+    cat = db.query(Category).filter(Category.slug == "catalogue-cakes").first()
+    if not cat:
+        cat = Category(
+            name="Catalogue Cakes",
+            slug="catalogue-cakes",
+            description="Design cakes from the BakeBridge PDF catalogue (code-based proportional pricing).",
+            is_active=True,
+        )
+        db.add(cat)
+        db.flush()
+
+    # Deduplicate by cake_code keeping the lowest listed_weight_g
+    deduped: dict[str, dict] = {}
+    duplicates: list[str] = []
+    for entry in entries:
+        code = str(entry["cake_code"]).strip().upper()
+        weight_g = int(entry["listed_weight_g"])
+        price = entry.get("listed_price_inr")
+        status = str(entry.get("price_status") or "check")
+        page = entry.get("pdf_page")
+
+        cleaned = {
+            "cake_code": code,
+            "min_weight_g": weight_g,
+            "base_price": Decimal(str(price)) if price is not None else None,
+            "price_status": status,
+            "pdf_page": int(page) if page is not None else None,
+        }
+        if code in deduped:
+            duplicates.append(code)
+            existing_entry = deduped[code]
+            # Prefer lower min weight (with a non-null price if tie/missing)
+            if cleaned["min_weight_g"] < existing_entry["min_weight_g"]:
+                deduped[code] = cleaned
+            elif (
+                cleaned["min_weight_g"] == existing_entry["min_weight_g"]
+                and existing_entry["base_price"] is None
+                and cleaned["base_price"] is not None
+            ):
+                deduped[code] = cleaned
+        else:
+            deduped[code] = cleaned
+
+    created = 0
+    updated = 0
+    activated = 0
+    missing_price_codes: list[str] = []
+
+    for code in sorted(deduped.keys()):
+        item = deduped[code]
+        has_price = item["base_price"] is not None
+        if not has_price:
+            missing_price_codes.append(code)
+
+        is_active = bool(activate_priced and has_price)
+        needs_review = (not has_price) or item["price_status"] != "transcribed"
+        if is_active:
+            activated += 1
+
+        notes_parts = [f"Imported from BakeBridge_Cakes.json (price_status={item['price_status']})."]
+        if code in duplicates:
+            notes_parts.append("Deduplicated using lowest listed minimum weight.")
+        if not has_price:
+            notes_parts.append("Missing price — kept inactive until price is confirmed.")
+
+        product = db.query(Product).filter(Product.product_code == code).first()
+        if not product:
+            product = Product(
+                product_code=code,
+                name=f"Catalogue Cake {code}",
+                description=f"Custom design cake from page {item['pdf_page']} of the BakeBridge catalogue.",
+                category_id=cat.id,
+                catalogue_page=item["pdf_page"],
+                min_weight_g=item["min_weight_g"],
+                max_weight_g=DEFAULT_MAX_WEIGHT_G,
+                weight_step_g=DEFAULT_WEIGHT_STEP_G,
+                base_price=item["base_price"],
+                is_catalogue_item=True,
+                is_active=is_active,
+                is_featured=False,
+                needs_review=needs_review,
+                review_notes=" ".join(notes_parts),
+            )
+            db.add(product)
+            db.flush()
+            created += 1
+        else:
+            product.name = product.name or f"Catalogue Cake {code}"
+            product.description = product.description or f"Custom design cake from page {item['pdf_page']} of the BakeBridge catalogue."
+            product.category_id = product.category_id or cat.id
+            product.catalogue_page = item["pdf_page"]
+            product.min_weight_g = item["min_weight_g"]
+            product.max_weight_g = DEFAULT_MAX_WEIGHT_G
+            product.weight_step_g = DEFAULT_WEIGHT_STEP_G
+            product.base_price = item["base_price"]
+            product.is_catalogue_item = True
+            product.is_active = is_active
+            product.needs_review = needs_review
+            product.review_notes = " ".join(notes_parts)
+            updated += 1
+
+        # Maintain 1 base variant representing the minimum weight
+        min_label = format_weight_label(item["min_weight_g"])
+        var = (
+            db.query(ProductVariant)
+            .filter(ProductVariant.product_id == product.id, ProductVariant.weight == min_label)
+            .first()
+        )
+        if not var:
+            db.add(
+                ProductVariant(
+                    product_id=product.id,
+                    weight=min_label,
+                    price=item["base_price"],
+                    is_available=has_price,
+                    is_made_to_order=True,
+                )
+            )
+        else:
+            var.price = item["base_price"]
+            var.is_available = has_price
+            var.is_made_to_order = True
+
+    db.commit()
+    return {
+        "total_json_rows": len(entries),
+        "unique_codes": len(deduped),
+        "created": created,
+        "updated": updated,
+        "activated": activated,
+        "missing_price_codes": missing_price_codes,
+        "duplicates_deduped": sorted(set(duplicates)),
     }

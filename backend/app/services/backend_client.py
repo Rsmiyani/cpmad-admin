@@ -4,6 +4,12 @@ from sqlalchemy.orm import Session
 from app.services.customer_service import normalize_phone
 from app.services.order_service import OrderService
 from app.services.product_service import ProductService
+from app.utils.pricing import (
+    DEFAULT_MAX_WEIGHT_G,
+    DEFAULT_WEIGHT_STEP_G,
+    format_weight_label,
+    generate_allowed_weights,
+)
 
 
 class MainBackendClient:
@@ -27,14 +33,46 @@ class MainBackendClient:
     def _serialize_product(self, p) -> dict:
         priced_variants = [v for v in p.variants if v.price is not None and v.is_available]
         first_variant = priced_variants[0] if priced_variants else (p.variants[0] if p.variants else None)
+        is_cat = bool(getattr(p, "is_catalogue_item", False))
+        min_wg = getattr(p, "min_weight_g", None)
+        max_wg = getattr(p, "max_weight_g", None) or DEFAULT_MAX_WEIGHT_G
+        step_wg = getattr(p, "weight_step_g", None) or DEFAULT_WEIGHT_STEP_G
+        base_price = getattr(p, "base_price", None)
+        weight_options = (
+            generate_allowed_weights(
+                min_weight_g=min_wg,
+                base_price=base_price,
+                max_weight_g=max_wg,
+                weight_step_g=step_wg,
+            )
+            if (is_cat and min_wg and base_price is not None)
+            else []
+        )
+        available = (
+            (p.is_active and bool(weight_options))
+            if is_cat
+            else (p.is_active and bool(priced_variants))
+        )
         return {
             "id": p.id,
             "product_code": p.product_code,
             "name": p.name or p.product_code,
+            "is_catalogue_item": is_cat,
+            "catalogue_page": p.catalogue_page,
+            "min_weight_g": min_wg,
+            "min_weight": format_weight_label(min_wg) if min_wg else None,
+            "max_weight_g": max_wg,
+            "weight_step_g": step_wg,
+            "base_price": float(base_price) if base_price is not None else None,
+            "weight_options": weight_options,
             "variant_id": first_variant.id if first_variant else None,
-            "weight": first_variant.weight if first_variant else None,
-            "price": float(first_variant.price) if first_variant and first_variant.price is not None else 0.0,
-            "available": p.is_active and bool(priced_variants),
+            "weight": (format_weight_label(min_wg) if (is_cat and min_wg) else (first_variant.weight if first_variant else None)),
+            "price": (
+                float(base_price)
+                if (is_cat and base_price is not None)
+                else (float(first_variant.price) if first_variant and first_variant.price is not None else 0.0)
+            ),
+            "available": available,
             "variants": [self._serialize_variant(v) for v in p.variants],
         }
 
@@ -54,7 +92,8 @@ class MainBackendClient:
         for item in order_payload.get("items", []):
             variant_id = item.get("variant_id")
             weight = item.get("weight") or item.get("selected_weight")
-            if variant_id is None and not weight:
+            weight_g = item.get("selected_weight_g")
+            if variant_id is None and not weight and weight_g is None:
                 raise ValueError(f"Missing variant/weight for product {item.get('product_id')}.")
             entry = {
                 "product_id": item["product_id"],
@@ -64,6 +103,8 @@ class MainBackendClient:
                 entry["variant_id"] = variant_id
             if weight:
                 entry["selected_weight"] = weight
+            if weight_g is not None:
+                entry["selected_weight_g"] = weight_g
             items.append(entry)
 
         order = self.orders.create_order(

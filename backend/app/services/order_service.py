@@ -5,6 +5,13 @@ from sqlalchemy.orm import Session, joinedload
 from app.models.bakery import Order, OrderItem, Product, ProductVariant
 from app.services.customer_service import CustomerService
 from app.services.inventory_service import InventoryService
+from app.utils.pricing import (
+    DEFAULT_MAX_WEIGHT_G,
+    DEFAULT_WEIGHT_STEP_G,
+    calculate_proportional_price,
+    format_weight_label,
+    parse_weight_to_grams,
+)
 
 ALLOWED_TRANSITIONS: dict[str, set[str]] = {
     "PENDING": {"CONFIRMED", "CANCELLED"},
@@ -69,6 +76,47 @@ class OrderService:
 
                 variant_id = req_item.get("variant_id")
                 raw_weight = req_item.get("selected_weight")
+                raw_weight_g = req_item.get("selected_weight_g")
+                qty = int(req_item["quantity"])
+                if qty <= 0:
+                    raise ValueError("Quantity must be positive.")
+
+                # Option A: proportional-weight catalogue cakes (server-side min..5 KG validation)
+                if product.is_catalogue_item and product.min_weight_g is not None:
+                    if product.base_price is None:
+                        raise ValueError(f"Price not configured for {product.product_code}.")
+                    weight_g = (
+                        int(raw_weight_g)
+                        if raw_weight_g is not None
+                        else parse_weight_to_grams(raw_weight)
+                    )
+                    if weight_g is None:
+                        raise ValueError(f"Weight is required for {product.product_code}.")
+
+                    unit_price = calculate_proportional_price(
+                        min_weight_g=product.min_weight_g,
+                        base_price=product.base_price,
+                        selected_weight_g=weight_g,
+                        max_weight_g=product.max_weight_g or DEFAULT_MAX_WEIGHT_G,
+                        weight_step_g=product.weight_step_g or DEFAULT_WEIGHT_STEP_G,
+                    )
+                    selected_label = format_weight_label(weight_g)
+                    line_total = unit_price * qty
+                    subtotal += line_total
+                    total_qty += qty
+
+                    order_items.append(
+                        OrderItem(
+                            product_id=product.id,
+                            product_code=product.product_code,
+                            product_name_snapshot=product.name or product.product_code,
+                            selected_weight=selected_label,
+                            quantity=qty,
+                            unit_price_snapshot=unit_price,
+                            line_total=line_total,
+                        )
+                    )
+                    continue
 
                 if variant_id is not None:
                     variant = (
@@ -94,10 +142,6 @@ class OrderService:
                 if not variant or variant.price is None:
                     label = raw_weight or variant_id
                     raise ValueError(f"Price not configured for {product.product_code} ({label}).")
-
-                qty = int(req_item["quantity"])
-                if qty <= 0:
-                    raise ValueError("Quantity must be positive.")
 
                 ok, msg = self.inventory.check_availability(variant, qty)
                 if not ok:

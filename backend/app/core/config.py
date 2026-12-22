@@ -43,6 +43,7 @@ class Settings(BaseSettings):
     whatsapp_app_secret: str = ""
     whatsapp_business_account_id: str = ""
     supabase_storage_bucket: str = "custom-cake-images"
+    catalogue_pdf_url: str = ""
     main_backend_base_url: str = "http://localhost:8000"
     internal_api_key: str = ""
     use_mock_main_backend: bool = True
@@ -73,6 +74,17 @@ class Settings(BaseSettings):
         elif url.startswith("postgresql://"):
             url = "postgresql+psycopg://" + url[len("postgresql://"):]
         return url
+
+    @property
+    def resolved_catalogue_pdf_url(self) -> str:
+        if self.catalogue_pdf_url.strip():
+            return self.catalogue_pdf_url.strip()
+        if self.supabase_url.strip():
+            return (
+                f"{self.supabase_url.rstrip('/')}/storage/v1/object/public/"
+                "catalogue-assets/BakeBridge-Catalogue.pdf"
+            )
+        return ""
 
     @property
     def supabase_issuer(self) -> str:

@@ -99,6 +99,26 @@ class WhatsAppClient:
             "interactive": interactive,
         })
 
+    async def send_document(
+        self,
+        to: str,
+        document_url: str,
+        filename: str = "BakeBridge-Catalogue.pdf",
+        caption: str | None = None,
+    ) -> str | None:
+        doc_obj: dict = {
+            "link": document_url,
+            "filename": filename,
+        }
+        if caption:
+            doc_obj["caption"] = caption
+        return await self.send_payload(to, "document", {
+            "messaging_product": "whatsapp",
+            "to": to,
+            "type": "document",
+            "document": doc_obj,
+        })
+
     async def send_template(self, to: str, template_name: str, language_code: str = "en", components: list[dict] | None = None) -> str | None:
         template_obj: dict = {"name": template_name, "language": {"code": language_code}}
         if components:
