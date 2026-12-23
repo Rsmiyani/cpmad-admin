@@ -1,3 +1,12 @@
+// FILE OVERVIEW:
+// Plain Dart data models representing authentication and admin data returned by the FastAPI server.
+// Each class has a `fromJson` factory constructor that safely turns raw JSON maps into typed Dart objects.
+// Connects to: `auth_repository.dart`, `auth_provider.dart`, and `admin_portal_shell.dart`.
+
+// WHAT: Holds details of an active 2-factor authentication (2FA) challenge.
+// WHY: After password login succeeds, the server sends back a `challengeId` needed to finish step 2.
+// INPUTS/STATE: `challengeId` (unique server lock ID), `email` (masked/target email), `expiresInSeconds` (default 600s = 10m).
+// HOW: Created from backend JSON via `TwoFactorChallenge.fromJson(...)`.
 class TwoFactorChallenge {
   const TwoFactorChallenge({
     required this.challengeId,
@@ -9,6 +18,7 @@ class TwoFactorChallenge {
   final String email;
   final int expiresInSeconds;
 
+  // Converts raw JSON from `POST /api/v1/auth/2fa/start` into a typed `TwoFactorChallenge`.
   factory TwoFactorChallenge.fromJson(Map<String, dynamic> json) {
     return TwoFactorChallenge(
       challengeId: json['challenge_id']?.toString() ?? '',
@@ -18,6 +28,10 @@ class TwoFactorChallenge {
   }
 }
 
+// WHAT: Represents a logged-in BakeBridge administrator profile.
+// WHY: Used to show the admin's name, email, role, and avatar initials in the sidebar and dashboard.
+// INPUTS/STATE: `id`, `email`, `fullName`, `role`, `isActive`, optional `lastLoginAt`, and `createdAt`.
+// HOW: Immutable data class parsed from FastAPI JSON via `AdminUser.fromJson(...)`.
 class AdminUser {
   const AdminUser({
     required this.id,
@@ -37,6 +51,7 @@ class AdminUser {
   final DateTime? lastLoginAt;
   final DateTime createdAt;
 
+  // Turns internal role codes like `'super_admin'` into clean display titles.
   String get displayRole {
     switch (role) {
       case 'super_admin':
@@ -47,6 +62,7 @@ class AdminUser {
     }
   }
 
+  // Computes 1- or 2-letter uppercase initials (e.g. "Jane Doe" -> "JD") for the circular avatar.
   String get initials {
     final parts = fullName.trim().split(RegExp(r'\s+'));
     if (parts.isEmpty || parts.first.isEmpty) {
@@ -58,6 +74,7 @@ class AdminUser {
     return '${parts.first[0]}${parts.last[0]}'.toUpperCase();
   }
 
+  // Converts raw backend JSON into a typed `AdminUser`, using safe defaults if optional fields are missing.
   factory AdminUser.fromJson(Map<String, dynamic> json) {
     return AdminUser(
       id: json['id']?.toString() ?? '',
@@ -75,6 +92,10 @@ class AdminUser {
   }
 }
 
+// WHAT: Describes a single module card returned inside `DashboardSummary`.
+// WHY: Represents upcoming or active admin modules sent by the backend summary API.
+// INPUTS/STATE: `key`, `title`, `description`, `status` (defaults to `'coming_soon'`).
+// HOW: Parsed from JSON array items via `DashboardModulePlaceholder.fromJson`.
 class DashboardModulePlaceholder {
   const DashboardModulePlaceholder({
     required this.key,
@@ -98,6 +119,10 @@ class DashboardModulePlaceholder {
   }
 }
 
+// WHAT: Top-level response object for `GET /api/v1/dashboard/summary`.
+// WHY: Bundles the admin user info, environment label, welcome message, and list of modules.
+// INPUTS/STATE: `admin`, `environment`, `message`, `modules`.
+// HOW: Parsed from JSON, filtering `modules` to valid Maps and converting each item.
 class DashboardSummary {
   const DashboardSummary({
     required this.admin,

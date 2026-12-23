@@ -1,10 +1,36 @@
+# ==============================================================================
+# FILE OVERVIEW:
+# This file is BakeBridge's "cake catalogue importer".
+# The bakery originally had a 13-page scanned PDF catalogue of design cakes
+# (with codes like GK-01, GK-02, ..., GK-151). Instead of typing 150 cakes by
+# hand into the admin dashboard, this file imports them into the database in bulk.
+#
+# There are TWO importers inside this file:
+# 1. `import_catalogue(db)` — older/legacy importer that loads hardcoded
+#    `CATALOGUE_ENTRIES` extracted from the scanned PDF (without prices, so
+#    every cake starts inactive and marked `needs_review=True`).
+# 2. `import_catalogue_from_json(db, json_path)` — newer importer that reads
+#    `BakeBridge_Cakes.json` using Option A "proportional pricing" (each cake
+#    stores 1 minimum weight + 1 base price, and the backend automatically
+#    calculates prices for bigger weights up to 5 KG).
+#
+# Both functions are "idempotent": you can safely run them multiple times
+# without creating duplicate product rows in the database!
+# ==============================================================================
+
+# Exact decimal type for money prices (avoids floating-point rounding bugs like 0.1 + 0.2 = 0.30000000000000004).
 from decimal import Decimal
+# Parses the JSON catalogue file into Python lists/dictionaries.
 import json
+# Modern helper for reading files from disk cleanly across Windows/Mac/Linux.
 from pathlib import Path
 
+# SQLAlchemy database session type.
 from sqlalchemy.orm import Session
 
+# Database models for Categories, Products, and ProductVariants (weights/prices).
 from app.models.bakery import Category, Product, ProductVariant
+# Shared weight constants (max 5000g = 5 KG, step 500g) and label formatter ("500 GM", "1.5 KG").
 from app.utils.pricing import (
     DEFAULT_MAX_WEIGHT_G,
     DEFAULT_WEIGHT_STEP_G,
@@ -13,6 +39,7 @@ from app.utils.pricing import (
 
 # Extracted from the 13-page scanned BakeBridge cake catalogue PDF.
 # Handwritten prices are intentionally omitted (price=None, is_active=False, needs_review=True).
+# Each tuple is: (cake_code, weight_label, pdf_page_number).
 CATALOGUE_ENTRIES: list[tuple[str, str, int]] = [
     # Page 2: GK-01 to GK-15
     ("GK-01", "500 GM", 2), ("GK-02", "500 GM", 2), ("GK-03", "500 GM", 2),
@@ -80,31 +107,52 @@ CATALOGUE_ENTRIES: list[tuple[str, str, int]] = [
 ]
 
 
+# ==============================================================================
+# FUNCTION: import_catalogue
+# WHAT: Imports the hardcoded scanned PDF entries (`CATALOGUE_ENTRIES`) into the database.
+# WHY:  Useful for creating placeholder cake records safely WITHOUT guessing handwritten prices.
+#       Every imported product starts inactive (`is_active=False`) and flagged for admin review.
+# INPUTS:  `db` (Session): Active SQLAlchemy database session.
+# OUTPUTS: (dict): Summary report (total scanned, created, skipped, duplicates flagged, missing codes).
+# HOW:
+#   1. Group tuples by cake code so duplicates (like GK-89, GK-124) are detected.
+#   2. Skip any cake code that already exists in the database (idempotent!).
+#   3. Create a Product row marked `needs_review=True` and add its weight variant(s) with `price=None`.
+#   4. Commit everything once at the end and return the summary dictionary.
+# ==============================================================================
 def import_catalogue(db: Session) -> dict:
     """Idempotently import scanned catalogue entries, flagging duplicates and unverified prices."""
+    # Counters used in the returned summary report.
     created_products = 0
     skipped_existing = 0
     duplicates_flagged: list[str] = []
 
+    # Group all rows by cake code: e.g., {"GK-89": [("2 KG", 6), ("3 KG", 6)]}.
     seen_codes: dict[str, list[tuple[str, int]]] = {}
     for code, weight, page in CATALOGUE_ENTRIES:
+        # `setdefault` creates an empty list the first time a code is seen, then appends to it.
         seen_codes.setdefault(code, []).append((weight, page))
 
+    # Loop through each unique cake code and all its weight/page entries.
     for code, variants_info in seen_codes.items():
+        # If the same code appeared more than once in the PDF, mark it as a duplicate.
         is_duplicate = len(variants_info) > 1
         if is_duplicate:
             duplicates_flagged.append(code)
 
+        # Check if this cake code is already in the database so re-running never creates duplicates.
         existing = db.query(Product).filter(Product.product_code == code).first()
         if existing:
             skipped_existing += 1
             continue
 
+        # Write a clear note telling the bakery admin what needs manual checking.
         notes = (
             f"Duplicate code in catalogue on page {variants_info[0][1]} with weights {[v[0] for v in variants_info]}. Manual review required."
             if is_duplicate
             else "Imported from scanned catalogue; name, category, image, and confirmed price require admin review."
         )
+        # Create the Product row — kept inactive with no name/price until admin reviews it.
         product = Product(
             product_code=code,
             name=None,
@@ -115,8 +163,10 @@ def import_catalogue(db: Session) -> dict:
             review_notes=notes,
         )
         db.add(product)
+        # `flush()` sends the INSERT so `product.id` is assigned immediately without finishing the transaction.
         db.flush()
 
+        # Create one ProductVariant row per weight listed for this code (price intentionally left blank).
         for weight, _page in variants_info:
             db.add(
                 ProductVariant(
@@ -129,7 +179,9 @@ def import_catalogue(db: Session) -> dict:
             )
         created_products += 1
 
+    # Save all newly created products and variants in one database commit.
     db.commit()
+    # Return a summary report showing what happened during the import.
     return {
         "total_entries_scanned": len(CATALOGUE_ENTRIES),
         "created_products": created_products,
@@ -139,6 +191,26 @@ def import_catalogue(db: Session) -> dict:
     }
 
 
+# ==============================================================================
+# FUNCTION: import_catalogue_from_json
+# WHAT: Imports cakes from `BakeBridge_Cakes.json` into the DB using proportional pricing.
+# WHY:  Unlike the raw PDF import, the JSON file has transcribed prices and minimum weights,
+#       so BakeBridge can sell catalogue cakes directly on WhatsApp (scaling prices up to 5 KG).
+# INPUTS:
+#   - `db` (Session): Active SQLAlchemy database session.
+#   - `json_path` (str | Path): File path to `BakeBridge_Cakes.json`.
+#   - `activate_priced` (bool): If True (default), cakes with a valid price go live automatically.
+# OUTPUTS: (dict): Import report (total rows, unique codes, created, updated, activated,
+#                  missing price codes, duplicates deduped).
+# HOW:
+#   1. Read and parse the JSON file from disk.
+#   2. Ensure a "Catalogue Cakes" category exists in the DB (create it if missing).
+#   3. Deduplicate repeated cake codes by keeping the LOWEST minimum weight row
+#      (and preferring a non-null price if weights tie).
+#   4. For each cake code (sorted): create OR update its Product record and set pricing fields.
+#   5. Create OR update 1 base ProductVariant representing its minimum weight.
+#   6. Commit once and return a full summary dictionary.
+# ==============================================================================
 def import_catalogue_from_json(
     db: Session,
     json_path: str | Path,
@@ -151,12 +223,15 @@ def import_catalogue_from_json(
     price_status, and pdf_page. Discards derived/layout fields.
     Deduplicates repeated cake_code entries by keeping the lowest minimum weight row.
     """
+    # Read the UTF-8 JSON file and convert it into Python dicts/lists.
     raw = json.loads(Path(json_path).read_text(encoding="utf-8"))
+    # Support both {"cakes": [...]} format and a plain top-level JSON list [...].
     entries = raw.get("cakes", []) if isinstance(raw, dict) else raw
 
     # Ensure Catalogue Cakes category exists
     cat = db.query(Category).filter(Category.slug == "catalogue-cakes").first()
     if not cat:
+        # First import: create the parent category so all catalogue cakes are grouped neatly.
         cat = Category(
             name="Catalogue Cakes",
             slug="catalogue-cakes",
@@ -164,64 +239,84 @@ def import_catalogue_from_json(
             is_active=True,
         )
         db.add(cat)
+        # Flush so `cat.id` is available right away for linking products.
         db.flush()
 
     # Deduplicate by cake_code keeping the lowest listed_weight_g
     deduped: dict[str, dict] = {}
     duplicates: list[str] = []
     for entry in entries:
+        # Normalize code (trim spaces + uppercase) e.g. " gk-01 " -> "GK-01".
         code = str(entry["cake_code"]).strip().upper()
+        # Convert listed weight to integer grams (e.g., 500, 1000, 1500).
         weight_g = int(entry["listed_weight_g"])
+        # Price may be a number or None if unreadable in the scan.
         price = entry.get("listed_price_inr")
+        # Status tag such as "transcribed" or "check".
         status = str(entry.get("price_status") or "check")
+        # PDF page number where this cake appears.
         page = entry.get("pdf_page")
 
+        # Keep only the 5 core fields we actually need (discard extra layout/derived fields).
         cleaned = {
             "cake_code": code,
             "min_weight_g": weight_g,
+            # Store money as exact Decimal via string conversion to avoid floating-point glitches.
             "base_price": Decimal(str(price)) if price is not None else None,
             "price_status": status,
             "pdf_page": int(page) if page is not None else None,
         }
+        # Check if we already saw this same cake code earlier in the JSON file.
         if code in deduped:
             duplicates.append(code)
             existing_entry = deduped[code]
             # Prefer lower min weight (with a non-null price if tie/missing)
             if cleaned["min_weight_g"] < existing_entry["min_weight_g"]:
+                # New entry allows ordering a smaller cake — keep it instead.
                 deduped[code] = cleaned
             elif (
                 cleaned["min_weight_g"] == existing_entry["min_weight_g"]
                 and existing_entry["base_price"] is None
                 and cleaned["base_price"] is not None
             ):
+                # Same minimum weight, but the new entry actually has a price — prefer the priced one.
                 deduped[code] = cleaned
         else:
+            # First time seeing this cake code — save it.
             deduped[code] = cleaned
 
+    # Summary counters for the returned report.
     created = 0
     updated = 0
     activated = 0
     missing_price_codes: list[str] = []
 
+    # Process cakes in sorted alphabetical order for clean, predictable DB inserts.
     for code in sorted(deduped.keys()):
         item = deduped[code]
+        # Track whether this cake has a usable price.
         has_price = item["base_price"] is not None
         if not has_price:
             missing_price_codes.append(code)
 
+        # Activate only if caller asked to activate priced items AND this cake actually has a price.
         is_active = bool(activate_priced and has_price)
+        # Flag for admin review if price is missing OR wasn't cleanly transcribed.
         needs_review = (not has_price) or item["price_status"] != "transcribed"
         if is_active:
             activated += 1
 
+        # Build helpful human-readable review notes explaining how this row was imported.
         notes_parts = [f"Imported from BakeBridge_Cakes.json (price_status={item['price_status']})."]
         if code in duplicates:
             notes_parts.append("Deduplicated using lowest listed minimum weight.")
         if not has_price:
             notes_parts.append("Missing price — kept inactive until price is confirmed.")
 
+        # Check if this cake already exists in the `products` table (so updates are idempotent).
         product = db.query(Product).filter(Product.product_code == code).first()
         if not product:
+            # Brand new cake: create a Product row with proportional-pricing columns filled in.
             product = Product(
                 product_code=code,
                 name=f"Catalogue Cake {code}",
@@ -239,9 +334,12 @@ def import_catalogue_from_json(
                 review_notes=" ".join(notes_parts),
             )
             db.add(product)
+            # Flush so `product.id` is available when adding the base variant below.
             db.flush()
             created += 1
         else:
+            # Existing cake: preserve any custom admin-edited name/description/category if already set,
+            # and refresh the catalogue pricing/status fields.
             product.name = product.name or f"Catalogue Cake {code}"
             product.description = product.description or f"Custom design cake from page {item['pdf_page']} of the BakeBridge catalogue."
             product.category_id = product.category_id or cat.id
@@ -258,12 +356,14 @@ def import_catalogue_from_json(
 
         # Maintain 1 base variant representing the minimum weight
         min_label = format_weight_label(item["min_weight_g"])
+        # Look up whether that base weight variant already exists for this product.
         var = (
             db.query(ProductVariant)
             .filter(ProductVariant.product_id == product.id, ProductVariant.weight == min_label)
             .first()
         )
         if not var:
+            # Create the base variant (available only if a price exists).
             db.add(
                 ProductVariant(
                     product_id=product.id,
@@ -274,11 +374,14 @@ def import_catalogue_from_json(
                 )
             )
         else:
+            # Update the existing base variant to stay in sync with the imported JSON.
             var.price = item["base_price"]
             var.is_available = has_price
             var.is_made_to_order = True
 
+    # Commit all created/updated products and variants together as one atomic transaction.
     db.commit()
+    # Return a detailed summary report for logging or API responses.
     return {
         "total_json_rows": len(entries),
         "unique_codes": len(deduped),

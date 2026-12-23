@@ -1,3 +1,22 @@
+// =============================================================================
+// FILE OVERVIEW: inquiries_page.dart
+// =============================================================================
+// Plain-English Summary:
+//   This file builds the entire "Inquiries" screen inside the BakeBridge admin
+//   panel. It displays two kinds of customer messages in one inbox:
+//     1. Custom Cake Quote Requests (with reference photo lightbox previews,
+//        cake details, Google Maps pin link, price quote form, and decline button).
+//     2. WhatsApp Support Messages / Tickets (with customer message, linked
+//        order shortcut, internal note box, "Resume Bot" checkbox, "Mark
+//        Resolved" button, and direct "Open in WhatsApp" button).
+//
+// How it fits into BakeBridge:
+//   It reads live data and filters from Riverpod providers (`inquiries_provider.dart`),
+//   renders a responsive dashboard (clickable KPI cards, tabs, search bar,
+//   status dropdown, desktop table vs mobile cards), and opens a bottom sheet
+//   (`_InquiryDetailSheet`) whenever the admin clicks any row or card.
+// =============================================================================
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -11,6 +30,17 @@ import 'package:bakebridge_admin/features/inquiries/data/models/inquiry_record.d
 import 'package:bakebridge_admin/features/inquiries/presentation/providers/inquiries_provider.dart';
 import 'package:bakebridge_admin/features/orders/presentation/widgets/order_status_badges.dart';
 
+// -----------------------------------------------------------------------------
+// WIDGET: InquiriesPage
+// WHAT: Main page widget for reviewing and responding to customer inquiries.
+// WHY:  `ConsumerStatefulWidget` gives us BOTH:
+//         1. Riverpod access (`ref`) to watch/read providers.
+//         2. Local lifecycle hooks (`initState`/`dispose`) to manage the search
+//            box controller and run a silent refresh when opening the page.
+// INPUTS/STATE: No constructor inputs; reads state from Riverpod providers.
+// HOW:  Creates `_InquiriesPageState` to hold the search TextEditingController
+//       and build the full screen layout.
+// -----------------------------------------------------------------------------
 class InquiriesPage extends ConsumerStatefulWidget {
   const InquiriesPage({super.key});
 
@@ -18,38 +48,82 @@ class InquiriesPage extends ConsumerStatefulWidget {
   ConsumerState<InquiriesPage> createState() => _InquiriesPageState();
 }
 
+// -----------------------------------------------------------------------------
+// STATE CLASS: _InquiriesPageState
+// WHAT: Holds local UI helpers (search controller, bottom sheet launcher, URL
+//       opener) and renders the Inquiries screen.
+// WHY:  Keeps interactive logic close to the page while business/API state stays
+//       in `InquiriesController`.
+// INPUTS/STATE: `_searchCtrl` — tracks the text inside the search bar.
+// HOW:
+//   - On load (`initState`): copies any remembered search text into the box and
+//     quietly refreshes inquiries in the background.
+//   - On close (`dispose`): frees the search controller to prevent memory leaks.
+//   - On tap (`_openInquirySheet`): slides up the detail sheet for that item.
+// -----------------------------------------------------------------------------
 class _InquiriesPageState extends ConsumerState<InquiriesPage> {
+  // Controller that reads/writes/clears the text inside the search TextField.
   final _searchCtrl = TextEditingController();
 
+  // Runs ONCE when this page is first created.
   @override
   void initState() {
     super.initState();
+    // Restore the previous search text if the admin had filtered earlier.
     _searchCtrl.text = ref.read(inquiriesFilterProvider).searchQuery;
+    // Schedule a silent background refresh right after the first frame starts.
     Future.microtask(() {
+      // Safety check: only call Riverpod if the page is still on screen.
       if (mounted) {
         ref.read(inquiriesControllerProvider.notifier).refreshSilently();
       }
     });
   }
 
+  // Runs when the admin leaves this page permanently.
   @override
   void dispose() {
+    // Always dispose TextEditingControllers to avoid wasting memory.
     _searchCtrl.dispose();
     super.dispose();
   }
 
+  // ---------------------------------------------------------------------------
+  // METHOD: _openExternalUrl
+  // WHAT: Opens a web link (like Google Maps pin or WhatsApp `wa.me` chat)
+  //       outside the app in the browser or WhatsApp app.
+  // WHY:  Gives admins one-click navigation to the customer's location or chat.
+  // INPUTS/STATE: `context` (for showing a notice if launch fails), `url`.
+  // HOW:
+  //   1. Safely parse the string into a `Uri` (returns null if invalid).
+  //   2. `await launchUrl(..., externalApplication)` asks the OS to open it.
+  //   3. If launching failed and the widget is still visible, show a notice.
+  // ---------------------------------------------------------------------------
   Future<void> _openExternalUrl(BuildContext context, String url) async {
     final uri = Uri.tryParse(url);
     if (uri == null) return;
     final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    // Check `context.mounted` after `await` before showing UI feedback.
     if (!ok && context.mounted) {
       showAdminNotice(context, 'Could not open link: $url');
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // METHOD: _openInquirySheet
+  // WHAT: Opens the slide-up bottom sheet (`_InquiryDetailSheet`) showing full
+  //       details, photos, quotation form, or support ticket actions.
+  // WHY:  Keeps the main table compact and uncluttered while giving admins a
+  //       focused space to quote, decline, or resolve one inquiry at a time.
+  // INPUTS/STATE: `context` (page context) and `inquiry` (the clicked record).
+  // HOW:  Passes callback functions into `_InquiryDetailSheet` so the sheet
+  //       stays reusable and all Riverpod + navigation + snackbar logic stays
+  //       together right here.
+  // ---------------------------------------------------------------------------
   void _openInquirySheet(BuildContext context, InquiryRecord inquiry) {
     showModalBottomSheet<void>(
       context: context,
+      // Lets the sheet grow tall (up to 90% height) and move up for the keyboard.
       isScrollControlled: true,
       backgroundColor: BakeBridgeColors.card,
       shape: const RoundedRectangleBorder(
@@ -57,32 +131,41 @@ class _InquiriesPageState extends ConsumerState<InquiriesPage> {
       ),
       builder: (sheetCtx) => _InquiryDetailSheet(
         inquiry: inquiry,
+        // Forward external URL button taps (Maps / WhatsApp) to `_openExternalUrl`.
         onOpenUrl: (url) => _openExternalUrl(context, url),
+        // Close the bottom sheet first, then navigate to the linked order page.
         onOpenOrder: (orderNumber) {
           Navigator.of(sheetCtx).pop();
           context.go('/orders/$orderNumber');
         },
+        // Callback triggered when the admin clicks "Send Quotation".
         onSendQuote: (price, summary) async {
           try {
+            // Send the price quote to the backend API and update Riverpod state.
             await ref.read(inquiriesControllerProvider.notifier).sendQuotation(
                   inquiry.requestCode,
                   price: price,
                   summary: summary,
                 );
+            // Make sure the bottom sheet is still open before trying to close it.
             if (!sheetCtx.mounted) return;
             Navigator.of(sheetCtx).pop();
+            // Confirm success with a toast/notice on the main page.
             if (!context.mounted) return;
             showAdminNotice(
               context,
               'Quotation ${formatInr(price)} sent for ${inquiry.requestCode}.',
             );
           } catch (err) {
+            // If the API fails, show the error message (sheet stays open to retry).
             if (!context.mounted) return;
             showAdminError(context, err.toString());
           }
         },
+        // Callback triggered when the admin clicks "Decline / Cannot Fulfill".
         onDecline: (reason) async {
           try {
+            // Call the decline API and update the row status to Declined.
             await ref.read(inquiriesControllerProvider.notifier).declineInquiry(
                   inquiry.requestCode,
                   reason: reason,
@@ -99,8 +182,10 @@ class _InquiriesPageState extends ConsumerState<InquiriesPage> {
             showAdminError(context, err.toString());
           }
         },
+        // Callback triggered when the admin clicks "Mark Resolved" on a ticket.
         onResolve: (resumeBot, note) async {
           try {
+            // Resolve the ticket on the backend (and optionally resume the bot).
             await ref.read(inquiriesControllerProvider.notifier).markResolved(
                   inquiry.requestCode,
                   resumeBot: resumeBot,
@@ -109,6 +194,7 @@ class _InquiriesPageState extends ConsumerState<InquiriesPage> {
             if (!sheetCtx.mounted) return;
             Navigator.of(sheetCtx).pop();
             if (!context.mounted) return;
+            // Show different confirmation text depending on the "Resume bot" toggle.
             showAdminNotice(
               context,
               resumeBot
@@ -120,6 +206,7 @@ class _InquiriesPageState extends ConsumerState<InquiriesPage> {
             showAdminError(context, err.toString());
           }
         },
+        // Callback triggered when saving a note on an already-resolved ticket.
         onSaveNote: (note) {
           ref.read(inquiriesControllerProvider.notifier).saveInternalNote(
                 inquiry.requestCode,
@@ -131,17 +218,35 @@ class _InquiriesPageState extends ConsumerState<InquiriesPage> {
     );
   }
 
+  // ---------------------------------------------------------------------------
+  // METHOD: build
+  // WHAT: Draws the full Inquiries screen inside the shared admin shell.
+  // WHY:  Re-runs automatically whenever Riverpod data or filters change.
+  // INPUTS/STATE: Watches all inquiries, filtered inquiries, and current filter.
+  // HOW:
+  //   - Handles 3 `AsyncValue` states via `.when()`: loading spinner, error
+  //     message with Retry button, and the loaded data view.
+  //   - Loaded data renders 3 sections:
+  //       1. Clickable KPI summary tiles (also act as quick filter shortcuts).
+  //       2. Category tabs + search box + status dropdown + Clear Filters.
+  //       3. Responsive list: desktop table (>= 860px) or mobile cards (< 860px).
+  // ---------------------------------------------------------------------------
   @override
   Widget build(BuildContext context) {
+    // Watch the full raw list (used for KPI totals and refresh button lock).
     final allAsync = ref.watch(inquiriesControllerProvider);
+    // Watch the filtered list (already narrowed by tab, status, and search).
     final filteredAsync = ref.watch(filteredInquiriesProvider);
+    // Watch active filter choices so tabs/dropdowns highlight the selection.
     final filter = ref.watch(inquiriesFilterProvider);
     final textTheme = Theme.of(context).textTheme;
 
+    // Small helper to replace the current filter state in Riverpod.
     void setFilter(InquiriesFilterState next) {
       ref.read(inquiriesFilterProvider.notifier).state = next;
     }
 
+    // Resets both the visual search TextField AND all Riverpod filters.
     void clearAll() {
       _searchCtrl.clear();
       setFilter(const InquiriesFilterState());
@@ -152,6 +257,7 @@ class _InquiriesPageState extends ConsumerState<InquiriesPage> {
       pageTitle: 'Inquiries',
       pageSubtitle: 'Custom cake quote requests & WhatsApp support tickets',
       headerActions: [
+        // Top-right manual Refresh button (disabled while a load is running).
         IconButton(
           key: const Key('inquiries_refresh_button'),
           tooltip: 'Refresh inquiries',
@@ -163,6 +269,7 @@ class _InquiriesPageState extends ConsumerState<InquiriesPage> {
           icon: const Icon(Icons.refresh_rounded),
         ),
       ],
+      // Switch cleanly between loading spinner, error screen, and real content.
       body: allAsync.when(
         loading: () => const Center(
           child: CircularProgressIndicator(color: BakeBridgeColors.primary),
@@ -181,6 +288,7 @@ class _InquiriesPageState extends ConsumerState<InquiriesPage> {
                   ),
                 ),
                 const SizedBox(height: 12),
+                // Lets the admin manually try loading inquiries again after a failure.
                 OutlinedButton.icon(
                   onPressed: () => ref
                       .read(inquiriesControllerProvider.notifier)
@@ -193,6 +301,7 @@ class _InquiriesPageState extends ConsumerState<InquiriesPage> {
           ),
         ),
         data: (allItems) {
+          // Compute live KPI tile counts from the FULL (unfiltered) inquiry list.
           final openTotal =
               allItems.where((i) => i.status.isOpenNeedingAttention).length;
           final quotesPending = allItems
@@ -207,16 +316,19 @@ class _InquiriesPageState extends ConsumerState<InquiriesPage> {
           return SingleChildScrollView(
             padding: const EdgeInsets.all(24),
             child: Center(
+              // Caps content width on very wide monitors so lines stay readable.
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 1240),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     // 1. Summary KPI Strip
+                    // Wrap automatically moves tiles onto a second row on smaller screens.
                     Wrap(
                       spacing: 12,
                       runSpacing: 12,
                       children: [
+                        // Clicking "Open Inquiries" resets to All tabs with no status filter.
                         _InquiryKpiTile(
                           label: 'Open Inquiries',
                           count: openTotal,
@@ -232,6 +344,7 @@ class _InquiriesPageState extends ConsumerState<InquiriesPage> {
                             ),
                           ),
                         ),
+                        // Quick-filter tile: jumps to Custom Cakes -> New / Pending.
                         _InquiryKpiTile(
                           label: 'Custom Quotes Pending',
                           count: quotesPending,
@@ -247,6 +360,7 @@ class _InquiriesPageState extends ConsumerState<InquiriesPage> {
                             ),
                           ),
                         ),
+                        // Quick-filter tile: jumps to Custom Cakes -> Quote Sent.
                         _InquiryKpiTile(
                           label: 'Awaiting Customer Reply',
                           count: awaitingReply,
@@ -262,6 +376,7 @@ class _InquiriesPageState extends ConsumerState<InquiriesPage> {
                             ),
                           ),
                         ),
+                        // Quick-filter tile: jumps to Support Messages -> Open.
                         _InquiryKpiTile(
                           label: 'Open Support Tickets',
                           count: openSupport,
@@ -292,6 +407,7 @@ class _InquiriesPageState extends ConsumerState<InquiriesPage> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
+                          // Build one clickable ChoiceChip per InquiryTabFilter value.
                           Wrap(
                             spacing: 8,
                             runSpacing: 8,
@@ -321,9 +437,12 @@ class _InquiriesPageState extends ConsumerState<InquiriesPage> {
                             }).toList(),
                           ),
                           const SizedBox(height: 16),
+                          // LayoutBuilder checks available width to make the filter bar responsive.
                           LayoutBuilder(
                             builder: (context, c) {
+                              // Side-by-side on wide screens (>= 700px); stacked on narrow screens.
                               final wide = c.maxWidth >= 700;
+                              // Live search bar: updates Riverpod filter on every keystroke.
                               final search = TextField(
                                 key: const Key('inquiries_search_field'),
                                 controller: _searchCtrl,
@@ -336,6 +455,7 @@ class _InquiriesPageState extends ConsumerState<InquiriesPage> {
                                     Icons.search_rounded,
                                     color: BakeBridgeColors.textMuted,
                                   ),
+                                  // Show an "X" clear button only when search text is not empty.
                                   suffixIcon: _searchCtrl.text.isEmpty
                                       ? null
                                       : IconButton(
@@ -353,6 +473,7 @@ class _InquiriesPageState extends ConsumerState<InquiriesPage> {
                                         ),
                                 ),
                               );
+                              // Dropdown to filter by any InquiryStatus (or null = All Statuses).
                               final statusDrop =
                                   DropdownButtonFormField<InquiryStatus?>(
                                 key: const Key('inquiries_status_filter'),
@@ -370,6 +491,7 @@ class _InquiriesPageState extends ConsumerState<InquiriesPage> {
                                     value: null,
                                     child: Text('All Statuses'),
                                   ),
+                                  // Generate one dropdown option per enum value automatically.
                                   ...InquiryStatus.values.map(
                                     (s) => DropdownMenuItem<InquiryStatus?>(
                                       value: s,
@@ -377,6 +499,7 @@ class _InquiriesPageState extends ConsumerState<InquiriesPage> {
                                     ),
                                   ),
                                 ],
+                                // Selecting "All Statuses" passes null -> use clearStatus: true.
                                 onChanged: (val) => setFilter(
                                   val == null
                                       ? filter.copyWith(clearStatus: true)
@@ -384,6 +507,7 @@ class _InquiriesPageState extends ConsumerState<InquiriesPage> {
                                 ),
                               );
 
+                              // Desktop/tablet: 70% search bar, 30% status dropdown in a Row.
                               if (wide) {
                                 return Row(
                                   children: [
@@ -393,6 +517,7 @@ class _InquiriesPageState extends ConsumerState<InquiriesPage> {
                                   ],
                                 );
                               }
+                              // Mobile/narrow: stack search bar above status dropdown.
                               return Column(
                                 children: [
                                   search,
@@ -402,6 +527,7 @@ class _InquiriesPageState extends ConsumerState<InquiriesPage> {
                               );
                             },
                           ),
+                          // Only show the "Clear Filters" button when at least one filter is active.
                           if (filter.hasActiveFilters) ...[
                             const SizedBox(height: 10),
                             Align(
@@ -445,6 +571,7 @@ class _InquiriesPageState extends ConsumerState<InquiriesPage> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
+                            // Header bar showing how many inquiries match the current filters.
                             Wrap(
                               spacing: 10,
                               runSpacing: 6,
@@ -466,6 +593,7 @@ class _InquiriesPageState extends ConsumerState<InquiriesPage> {
                               ],
                             ),
                             const SizedBox(height: 16),
+                            // Empty-state message when filters exclude every inquiry.
                             if (items.isEmpty)
                               Padding(
                                 padding: const EdgeInsets.symmetric(vertical: 40),
@@ -492,6 +620,7 @@ class _InquiriesPageState extends ConsumerState<InquiriesPage> {
                                 ),
                               )
                             else
+                              // Responsive switch: cards on narrow screens (< 860px), table on wide screens.
                               LayoutBuilder(
                                 builder: (context, tableConstraints) {
                                   if (tableConstraints.maxWidth < 860) {
@@ -515,8 +644,10 @@ class _InquiriesPageState extends ConsumerState<InquiriesPage> {
                                     );
                                   }
 
+                                  // Desktop layout: column header row + clickable data rows.
                                   return Column(
                                     children: [
+                                      // Table column headers (flex ratios add up to 100%).
                                       Container(
                                         padding: const EdgeInsets.symmetric(
                                           horizontal: 12,
@@ -607,6 +738,7 @@ class _InquiriesPageState extends ConsumerState<InquiriesPage> {
                                           ],
                                         ),
                                       ),
+                                      // Render one clickable table row per matching inquiry.
                                       ...items.map(
                                         (item) => InkWell(
                                           key: Key(
@@ -722,6 +854,7 @@ class _InquiriesPageState extends ConsumerState<InquiriesPage> {
                                                                 FontWeight.w600,
                                                           ),
                                                         ),
+                                                        // Show a small indicator when the customer shared a delivery Maps pin.
                                                         if (item.deliveryMapsUrl !=
                                                             null)
                                                           Row(
@@ -773,6 +906,7 @@ class _InquiriesPageState extends ConsumerState<InquiriesPage> {
                                                               FontWeight.w700,
                                                         ),
                                                       ),
+                                                      // Optional line showing when the customer needs their cake.
                                                       if (item.scheduledDate !=
                                                           null)
                                                         Text(
@@ -803,6 +937,8 @@ class _InquiriesPageState extends ConsumerState<InquiriesPage> {
                                                   child: Align(
                                                     alignment:
                                                         Alignment.centerRight,
+                                                    // Show a primary "Send Quote" button for pending custom cake requests,
+                                                    // and a subtle "Review" button for everything else.
                                                     child: item.status ==
                                                             InquiryStatus
                                                                 .quotePending
@@ -898,6 +1034,16 @@ class _InquiriesPageState extends ConsumerState<InquiriesPage> {
   }
 }
 
+// -----------------------------------------------------------------------------
+// WIDGET: _InquiryKpiTile
+// WHAT: A clickable statistic card at the top of the Inquiries page showing a
+//       big count, label, and colored icon.
+// WHY:  Gives admins an instant at-a-glance summary AND doubles as a quick
+//       filter button when tapped.
+// INPUTS/STATE: label, count, icon, accent/softBg colors, selected highlight, onTap.
+// HOW:  Draws a rounded card inside `InkWell` (for tap ripple); switches border
+//       color/thickness when `selected` is true.
+// -----------------------------------------------------------------------------
 class _InquiryKpiTile extends StatelessWidget {
   const _InquiryKpiTile({
     required this.label,
@@ -920,6 +1066,7 @@ class _InquiryKpiTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    // Material + InkWell give native ripple feedback when the admin taps a tile.
     return Material(
       color: BakeBridgeColors.card,
       borderRadius: BorderRadius.circular(BakeBridgeTheme.radius),
@@ -931,6 +1078,7 @@ class _InquiryKpiTile extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(BakeBridgeTheme.radius),
+            // Highlight the active filter tile with a thicker accent border.
             border: Border.all(
               color: selected ? accent : BakeBridgeColors.border,
               width: selected ? 1.8 : 1,
@@ -979,6 +1127,14 @@ class _InquiryKpiTile extends StatelessWidget {
   }
 }
 
+// -----------------------------------------------------------------------------
+// WIDGET: _InquiryTypeBadge
+// WHAT: Small rounded pill badge displaying "Custom Cake" or "Support".
+// WHY:  Helps admins visually distinguish quote requests from support messages
+//       at a glance in both the table and detail sheet.
+// INPUTS/STATE: `type` (InquiryType enum).
+// HOW:  Picks secondary color for Custom Cake and primary color for Support.
+// -----------------------------------------------------------------------------
 class _InquiryTypeBadge extends StatelessWidget {
   const _InquiryTypeBadge({required this.type});
 
@@ -1009,6 +1165,16 @@ class _InquiryTypeBadge extends StatelessWidget {
   }
 }
 
+// -----------------------------------------------------------------------------
+// WIDGET: _InquiryStatusBadge
+// WHAT: Color-coded pill badge showing the inquiry's current workflow status
+//       (e.g. "New / Pending", "Quote Sent", "Open", "Resolved").
+// WHY:  Colors communicate urgency instantly (red for Open/Declined, green for
+//       Accepted/Resolved, warm highlight for Pending).
+// INPUTS/STATE: `status` (InquiryStatus enum).
+// HOW:  Uses Dart's `switch` expression to pick a `(background, foreground)`
+//       color pair for every single InquiryStatus value.
+// -----------------------------------------------------------------------------
 class _InquiryStatusBadge extends StatelessWidget {
   const _InquiryStatusBadge({required this.status});
 
@@ -1016,6 +1182,7 @@ class _InquiryStatusBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Map each status to its soft background color and bold text color.
     final (bg, fg) = switch (status) {
       InquiryStatus.quotePending => (
           BakeBridgeColors.primarySoft,
@@ -1065,6 +1232,15 @@ class _InquiryStatusBadge extends StatelessWidget {
   }
 }
 
+// -----------------------------------------------------------------------------
+// WIDGET: _MobileInquiryCard
+// WHAT: Card-style layout for one inquiry on narrow/mobile screens (< 860px).
+// WHY:  Wide 6-column tables overflow or look cramped on phones, so we stack
+//       each inquiry neatly into a touch-friendly card with a full-width button.
+// INPUTS/STATE: `inquiry` record and `onTap` callback to open the detail sheet.
+// HOW:  Shows request code + time on row 1, customer info, summary, type/status
+//       badges, and either "Send Quote" or "Review".
+// -----------------------------------------------------------------------------
 class _MobileInquiryCard extends StatelessWidget {
   const _MobileInquiryCard({
     required this.inquiry,
@@ -1077,6 +1253,7 @@ class _MobileInquiryCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    // Determines whether the full-width CTA says "Send Quote" or "Review".
     final isQuotePending = inquiry.status == InquiryStatus.quotePending;
 
     return InkWell(
@@ -1161,6 +1338,23 @@ class _MobileInquiryCard extends StatelessWidget {
   }
 }
 
+// -----------------------------------------------------------------------------
+// WIDGET: _InquiryDetailSheet
+// WHAT: Slide-up modal bottom sheet for inspecting and acting on one inquiry.
+// WHY:  It is a `StatefulWidget` because it manages its own form inputs
+//       (price, summary, internal note), the "Resume bot" checkbox, and a
+//       loading/double-click lock (`_isSubmitting`).
+// INPUTS/STATE:
+//   - `inquiry`:     The selected InquiryRecord.
+//   - `onOpenUrl`:   Opens Google Maps or WhatsApp link externally.
+//   - `onOpenOrder`: Jumps to the linked order detail page.
+//   - `onSendQuote`: Async callback to submit a custom cake quote.
+//   - `onDecline`:   Async callback to decline a custom cake request.
+//   - `onResolve`:   Async callback to mark a support ticket resolved.
+//   - `onSaveNote`:  Saves an admin note locally for resolved tickets.
+// HOW:  Renders a shared header (code, badges, close button), then calls either
+//       `_buildCustomCakeBody` or `_buildSupportBody` based on `inquiry.isCustomCake`.
+// -----------------------------------------------------------------------------
 class _InquiryDetailSheet extends StatefulWidget {
   const _InquiryDetailSheet({
     required this.inquiry,
@@ -1184,14 +1378,45 @@ class _InquiryDetailSheet extends StatefulWidget {
   State<_InquiryDetailSheet> createState() => _InquiryDetailSheetState();
 }
 
+// -----------------------------------------------------------------------------
+// STATE CLASS: _InquiryDetailSheetState
+// WHAT: Holds form validation key, text controllers, checkbox state, and the
+//       double-click submission lock inside the detail bottom sheet.
+// WHY:  Prevents duplicate API calls if an admin taps a button twice quickly,
+//       and pre-fills fields cleanly from the selected inquiry.
+// INPUTS/STATE:
+//   - `_quoteFormKey`: Validates the price quote form before submitting.
+//   - `_priceCtrl`, `_summaryCtrl`, `_noteCtrl`: Text box controllers.
+//   - `_resumeBot`:    Checkbox value for resuming the automated WhatsApp bot.
+//   - `_isSubmitting`: Double-click lock & spinner flag while an API call runs.
+// HOW:  Initializes controllers in `initState`, cleans them up in `dispose`,
+//       and wraps async buttons with `_runAction(...)`.
+// -----------------------------------------------------------------------------
 class _InquiryDetailSheetState extends State<_InquiryDetailSheet> {
+  // Key connected to the Form widget so we can trigger `.validate()`.
   final _quoteFormKey = GlobalKey<FormState>();
+  // Pre-filled controllers created in `initState()`.
   late final TextEditingController _priceCtrl;
   late final TextEditingController _summaryCtrl;
   late final TextEditingController _noteCtrl;
+  // Default checked: hand conversation back to the WhatsApp bot on resolve.
   bool _resumeBot = true;
+  // Double-click lock: true while sending quote, declining, or resolving.
   bool _isSubmitting = false;
 
+  // ---------------------------------------------------------------------------
+  // METHOD: _runAction
+  // WHAT: Runs any async button action safely with a double-click lock & spinner.
+  // WHY:  Without this lock, double-tapping "Send Quotation" or "Mark Resolved"
+  //       could send duplicate WhatsApp messages or API requests.
+  // INPUTS/STATE: `action` — async callback to run; toggles `_isSubmitting`.
+  // HOW:
+  //   1. If an action is already running (`_isSubmitting == true`), exit early.
+  //   2. Set `_isSubmitting = true` to disable buttons and show a spinner.
+  //   3. `await action()` inside `try ... finally`.
+  //   4. `finally` ALWAYS unlocks `_isSubmitting = false` even if an error is
+  //      thrown (as long as the sheet is still `mounted`).
+  // ---------------------------------------------------------------------------
   Future<void> _runAction(Future<void> Function() action) async {
     if (_isSubmitting) return;
     setState(() => _isSubmitting = true);
@@ -1204,14 +1429,17 @@ class _InquiryDetailSheetState extends State<_InquiryDetailSheet> {
     }
   }
 
+  // Runs once when the bottom sheet opens to pre-fill text boxes.
   @override
   void initState() {
     super.initState();
+    // Pre-fill existing quoted price (rounded to whole rupees), or blank if none.
     _priceCtrl = TextEditingController(
       text: widget.inquiry.quotedPrice == null
           ? ''
           : widget.inquiry.quotedPrice!.round().toString(),
     );
+    // Pre-fill quote summary; for new custom cakes auto-build from weight + flavour.
     _summaryCtrl = TextEditingController(
       text: widget.inquiry.quoteSummary.isNotEmpty
           ? widget.inquiry.quoteSummary
@@ -1220,9 +1448,11 @@ class _InquiryDetailSheetState extends State<_InquiryDetailSheet> {
                   .trim()
               : ''),
     );
+    // Pre-fill any existing internal admin note.
     _noteCtrl = TextEditingController(text: widget.inquiry.internalNote);
   }
 
+  // Clean up all 3 text controllers when the bottom sheet closes.
   @override
   void dispose() {
     _priceCtrl.dispose();
@@ -1238,11 +1468,13 @@ class _InquiryDetailSheetState extends State<_InquiryDetailSheet> {
 
     return SafeArea(
       child: ConstrainedBox(
+        // Limits sheet height to 90% of screen and max width to 680px on desktop.
         constraints: BoxConstraints(
           maxHeight: MediaQuery.of(context).size.height * 0.9,
           maxWidth: 680,
         ),
         child: Padding(
+          // Extra bottom padding (`viewInsets.bottom`) lifts form fields above the keyboard.
           padding: EdgeInsets.fromLTRB(
             24,
             16,
@@ -1253,6 +1485,7 @@ class _InquiryDetailSheetState extends State<_InquiryDetailSheet> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              // Small decorative drag handle bar at the top of the bottom sheet.
               Center(
                 child: Container(
                   width: 40,
@@ -1264,6 +1497,7 @@ class _InquiryDetailSheetState extends State<_InquiryDetailSheet> {
                 ),
               ),
               const SizedBox(height: 14),
+              // Sheet header: request code, type/status badges, customer info, close X.
               Row(
                 children: [
                   Expanded(
@@ -1295,6 +1529,7 @@ class _InquiryDetailSheetState extends State<_InquiryDetailSheet> {
                       ],
                     ),
                   ),
+                  // Close button dismisses the bottom sheet without saving/sending.
                   IconButton(
                     tooltip: 'Close',
                     onPressed: () => Navigator.of(context).pop(),
@@ -1305,6 +1540,7 @@ class _InquiryDetailSheetState extends State<_InquiryDetailSheet> {
               const SizedBox(height: 14),
               const Divider(height: 1),
               const SizedBox(height: 16),
+              // Scrollable body switches between Custom Cake UI and Support Ticket UI.
               Flexible(
                 child: SingleChildScrollView(
                   child: inquiry.isCustomCake
@@ -1319,13 +1555,29 @@ class _InquiryDetailSheetState extends State<_InquiryDetailSheet> {
     );
   }
 
+  // ---------------------------------------------------------------------------
+  // METHOD: _buildCustomCakeBody
+  // WHAT: Renders the body content for a Custom Cake Quote Request.
+  // WHY:  Custom cakes need reference photo previews, cake specs, optional
+  //       Maps location pin, and the price quotation / decline form.
+  // INPUTS/STATE: `inquiry` record and `textTheme`.
+  // HOW:
+  //   1. Shows photo thumbnails (network URLs + local test assets) that open
+  //      the full-screen swipeable lightbox (`showImagePreviewDialog`) on tap.
+  //   2. Displays cake specs (weight, flavour, eggless, delivery/pickup, slot).
+  //   3. If status is `quotePending` or `awaitingApproval`, shows the validated
+  //      quotation form with "Send Quotation" and "Decline" buttons.
+  //   4. Otherwise (already accepted/declined), shows the saved quoted price.
+  // ---------------------------------------------------------------------------
   Widget _buildCustomCakeBody(InquiryRecord inquiry, TextTheme textTheme) {
+    // Allow sending or updating a quote only while request is still pending/awaiting reply.
     final canQuote = inquiry.status == InquiryStatus.quotePending ||
         inquiry.status == InquiryStatus.awaitingApproval;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        // Only show the Reference Photos section if the customer uploaded at least 1 photo.
         if (inquiry.totalPhotoCount > 0) ...[
           Row(
             children: [
@@ -1344,15 +1596,18 @@ class _InquiryDetailSheetState extends State<_InquiryDetailSheet> {
             ],
           ),
           const SizedBox(height: 10),
+          // Render clickable thumbnails for BOTH live URLs and bundled test assets.
           Wrap(
             spacing: 12,
             runSpacing: 12,
             children: [
+              // Online photos sent via WhatsApp.
               ...List.generate(
                 inquiry.imageUrls.length,
                 (i) => ClickableCakeThumbnail(
                   key: Key('inquiry_photo_url_$i'),
                   imageUrl: inquiry.imageUrls[i],
+                  // Opens the full-screen photo lightbox starting at tapped photo `i`.
                   onTap: () => showImagePreviewDialog(
                     context,
                     imageUrls: inquiry.imageUrls,
@@ -1363,11 +1618,13 @@ class _InquiryDetailSheetState extends State<_InquiryDetailSheet> {
                   ),
                 ),
               ),
+              // Local bundled sample photos (used in tests/previews).
               ...List.generate(
                 inquiry.imageAssets.length,
                 (i) => ClickableCakeThumbnail(
                   key: Key('inquiry_photo_asset_$i'),
                   imageAsset: inquiry.imageAssets[i],
+                  // Offset index by imageUrls.length so the lightbox opens the right asset.
                   onTap: () => showImagePreviewDialog(
                     context,
                     imageUrls: inquiry.imageUrls,
@@ -1380,6 +1637,7 @@ class _InquiryDetailSheetState extends State<_InquiryDetailSheet> {
               ),
             ],
           ),
+          // Display any optional italic captions describing the reference photos.
           if (inquiry.photoCaptions.isNotEmpty) ...[
             const SizedBox(height: 8),
             ...inquiry.photoCaptions.map(
@@ -1394,6 +1652,7 @@ class _InquiryDetailSheetState extends State<_InquiryDetailSheet> {
           ],
           const SizedBox(height: 16),
         ],
+        // Box summarizing all cake specifications requested by the customer.
         Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
@@ -1409,6 +1668,7 @@ class _InquiryDetailSheetState extends State<_InquiryDetailSheet> {
                 style: textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w800),
               ),
               const SizedBox(height: 10),
+              // Pill badges showing weight, flavour, eggless preference, and fulfillment mode.
               Wrap(
                 spacing: 10,
                 runSpacing: 8,
@@ -1442,6 +1702,7 @@ class _InquiryDetailSheetState extends State<_InquiryDetailSheet> {
                     fontWeight: FontWeight.w700,
                   ),
                 ),
+              // Button to open the customer's shared delivery location pin in Google Maps.
               if (inquiry.deliveryMapsUrl != null) ...[
                 const SizedBox(height: 8),
                 OutlinedButton.icon(
@@ -1459,6 +1720,7 @@ class _InquiryDetailSheetState extends State<_InquiryDetailSheet> {
           ),
         ),
         const SizedBox(height: 18),
+        // Show the editable quotation form only when quoting is still allowed.
         if (canQuote) ...[
           Text(
             'Send Price Quotation',
@@ -1472,10 +1734,12 @@ class _InquiryDetailSheetState extends State<_InquiryDetailSheet> {
             ),
           ),
           const SizedBox(height: 12),
+          // Form widget enables validation when "Send Quotation" is pressed.
           Form(
             key: _quoteFormKey,
             child: Column(
               children: [
+                // Price input field (numeric keyboard, allows decimals).
                 TextFormField(
                   key: const Key('inquiry_quote_price_field'),
                   controller: _priceCtrl,
@@ -1484,6 +1748,7 @@ class _InquiryDetailSheetState extends State<_InquiryDetailSheet> {
                     labelText: 'Quoted Price (₹)',
                     hintText: 'e.g., 2400',
                   ),
+                  // Validation rule: must be a valid positive number > 0.
                   validator: (val) {
                     final parsed = double.tryParse((val ?? '').trim());
                     if (parsed == null || parsed <= 0) {
@@ -1493,6 +1758,7 @@ class _InquiryDetailSheetState extends State<_InquiryDetailSheet> {
                   },
                 ),
                 const SizedBox(height: 12),
+                // Optional cake description sent along with the WhatsApp quote.
                 TextFormField(
                   controller: _summaryCtrl,
                   decoration: const InputDecoration(
@@ -1504,15 +1770,18 @@ class _InquiryDetailSheetState extends State<_InquiryDetailSheet> {
             ),
           ),
           const SizedBox(height: 16),
+          // Action buttons: Send Quotation (primary) and Decline (outlined red).
           Wrap(
             spacing: 10,
             runSpacing: 10,
             children: [
               ElevatedButton.icon(
                 key: const Key('send_quotation_button'),
+                // Disable button while submitting to prevent duplicate quotes.
                 onPressed: _isSubmitting
                     ? null
                     : () {
+                        // Stop immediately if price validation fails.
                         if (!_quoteFormKey.currentState!.validate()) return;
                         _runAction(
                           () => widget.onSendQuote(
@@ -1521,6 +1790,7 @@ class _InquiryDetailSheetState extends State<_InquiryDetailSheet> {
                           ),
                         );
                       },
+                // Swap the send icon for a small spinner while the API request runs.
                 icon: _isSubmitting
                     ? const SizedBox(
                         width: 16,
@@ -1539,6 +1809,7 @@ class _InquiryDetailSheetState extends State<_InquiryDetailSheet> {
               ),
               OutlinedButton.icon(
                 key: const Key('decline_inquiry_button'),
+                // Also locked during `_isSubmitting` so both buttons can't fire together.
                 onPressed: _isSubmitting
                     ? null
                     : () => _runAction(() => widget.onDecline(_noteCtrl.text)),
@@ -1555,6 +1826,7 @@ class _InquiryDetailSheetState extends State<_InquiryDetailSheet> {
               ),
             ],
           ),
+        // Read-only summary if the quote was already accepted or declined.
         ] else if (inquiry.quotedPrice != null) ...[
           Text(
             'Quoted Price: ${formatInr(inquiry.quotedPrice!)}',
@@ -1565,12 +1837,23 @@ class _InquiryDetailSheetState extends State<_InquiryDetailSheet> {
     );
   }
 
+  // ---------------------------------------------------------------------------
+  // METHOD: _buildSupportBody
+  // WHAT: Renders the body content for a WhatsApp Support Message / Ticket.
+  // WHY:  Support tickets need the full customer message, a shortcut to any
+  //       linked order, an internal admin note box, a checkbox to resume the
+  //       automated bot, and buttons to resolve or reply on WhatsApp.
+  // INPUTS/STATE: `inquiry` record and `textTheme`.
+  // HOW:  Shows "Mark Resolved" only while ticket status is `open`; after it's
+  //       resolved, shows "Save Note" so admins can still update notes locally.
+  // ---------------------------------------------------------------------------
   Widget _buildSupportBody(InquiryRecord inquiry, TextTheme textTheme) {
     final isOpen = inquiry.status == InquiryStatus.open;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        // Card showing the exact message/issue sent by the customer.
         Container(
           width: double.infinity,
           padding: const EdgeInsets.all(14),
@@ -1593,6 +1876,7 @@ class _InquiryDetailSheetState extends State<_InquiryDetailSheet> {
                   color: BakeBridgeColors.text,
                 ),
               ),
+              // Shortcut button to jump straight to the order mentioned in the ticket.
               if (inquiry.linkedOrderNumber != null) ...[
                 const SizedBox(height: 10),
                 TextButton.icon(
@@ -1605,6 +1889,7 @@ class _InquiryDetailSheetState extends State<_InquiryDetailSheet> {
           ),
         ),
         const SizedBox(height: 16),
+        // Multi-line text box for internal admin notes (private, not sent to customer).
         TextField(
           key: const Key('support_internal_note_field'),
           controller: _noteCtrl,
@@ -1615,6 +1900,7 @@ class _InquiryDetailSheetState extends State<_InquiryDetailSheet> {
           ),
         ),
         const SizedBox(height: 8),
+        // Checkbox deciding if resolving this ticket turns the automated bot back on.
         CheckboxListTile(
           value: _resumeBot,
           onChanged: (v) => setState(() => _resumeBot = v ?? true),
@@ -1627,6 +1913,7 @@ class _InquiryDetailSheetState extends State<_InquiryDetailSheet> {
           ),
         ),
         const SizedBox(height: 12),
+        // Action buttons row: Mark Resolved (if open), Open in WhatsApp, Save Note (if closed/resolved).
         Wrap(
           spacing: 10,
           runSpacing: 10,
@@ -1634,6 +1921,7 @@ class _InquiryDetailSheetState extends State<_InquiryDetailSheet> {
             if (isOpen)
               ElevatedButton.icon(
                 key: const Key('mark_support_resolved_button'),
+                // Locked with `_isSubmitting` to stop double-taps while API runs.
                 onPressed: _isSubmitting
                     ? null
                     : () => _runAction(
@@ -1646,6 +1934,7 @@ class _InquiryDetailSheetState extends State<_InquiryDetailSheet> {
                   padding: const EdgeInsets.symmetric(horizontal: 20),
                 ),
               ),
+            // Opens a direct `https://wa.me/...` chat with the customer's number.
             OutlinedButton.icon(
               key: const Key('open_whatsapp_chat_button'),
               onPressed: () => widget.onOpenUrl(inquiry.whatsappDirectUrl),
@@ -1660,6 +1949,7 @@ class _InquiryDetailSheetState extends State<_InquiryDetailSheet> {
                 padding: const EdgeInsets.symmetric(horizontal: 16),
               ),
             ),
+            // Shown once the ticket is already resolved so admins can update their note.
             if (!isOpen)
               OutlinedButton.icon(
                 onPressed: () => widget.onSaveNote(_noteCtrl.text),
@@ -1677,6 +1967,14 @@ class _InquiryDetailSheetState extends State<_InquiryDetailSheet> {
   }
 }
 
+// -----------------------------------------------------------------------------
+// WIDGET: _SpecPill
+// WHAT: Small bordered label chip displaying a "Key: Value" cake detail
+//       (e.g. "Weight: 1.5 KG", "Flavour: Red Velvet", "Preference: Eggless").
+// WHY:  Makes custom cake specifications easy to scan quickly before quoting.
+// INPUTS/STATE: `label` (field name) and `value` (field value).
+// HOW:  Draws a rounded card-colored container with bold single-line text.
+// -----------------------------------------------------------------------------
 class _SpecPill extends StatelessWidget {
   const _SpecPill({required this.label, required this.value});
 

@@ -1,3 +1,10 @@
+// FILE OVERVIEW:
+// The white sign-in card shown on the `/login` page.
+// Collects administrator email and password, validates them on the client side,
+// submits Step 1 login via `authControllerProvider`, links to Forgot Password,
+// and includes a "Back to Website" button opening the public BakeBridge shop.
+// Connects to: `login_page.dart`, `auth_provider.dart`, `app_config.dart`, and `bakebridge_logo.dart`.
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -8,6 +15,9 @@ import 'package:bakebridge_admin/core/theme/app_theme.dart';
 import 'package:bakebridge_admin/features/auth/presentation/providers/auth_provider.dart';
 import 'package:bakebridge_admin/features/auth/presentation/widgets/bakebridge_logo.dart';
 
+// WHAT: Interactive email/password sign-in form card.
+// WHY: Separates form logic/validation from `LoginPage`'s responsive split-screen layout.
+// INPUTS/STATE: Watches `authControllerProvider` for loading spinners and error/info banners.
 class LoginFormSection extends ConsumerStatefulWidget {
   const LoginFormSection({super.key});
 
@@ -15,17 +25,25 @@ class LoginFormSection extends ConsumerStatefulWidget {
   ConsumerState<LoginFormSection> createState() => _LoginFormSectionState();
 }
 
+// State class holding form validation key, text controllers, password visibility toggle, and regex.
 class _LoginFormSectionState extends ConsumerState<LoginFormSection> {
+  // Coordinates validation of email + password fields together.
   final _formKey = GlobalKey<FormState>();
+  // Reads and controls the email text field.
   final _emailController = TextEditingController();
+  // Reads and controls the password text field.
   final _passwordController = TextEditingController();
+  // When true, password characters are masked as dots.
   bool _obscurePassword = true;
+  // Keeps red validation errors hidden until the user tries to submit once.
   bool _hasSubmittedOnce = false;
 
+  // Regular expression checking basic valid email structure (`user@example.com`).
   static final RegExp _emailRegex = RegExp(
     r'^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$',
   );
 
+  // Clean up both text controllers when leaving the page to avoid memory leaks.
   @override
   void dispose() {
     _emailController.dispose();
@@ -33,6 +51,9 @@ class _LoginFormSectionState extends ConsumerState<LoginFormSection> {
     super.dispose();
   }
 
+  // WHAT: Validates inputs and calls `AuthController.signIn(...)` (Step 1 of 2FA login).
+  // WHY: Catches typos immediately before making a network call to Supabase/FastAPI.
+  // HOW: Enables live validation, validates via `_formKey`, hides the keyboard, and calls `ref.read(...).signIn`.
   Future<void> _submit() async {
     setState(() {
       _hasSubmittedOnce = true;
@@ -48,6 +69,8 @@ class _LoginFormSectionState extends ConsumerState<LoginFormSection> {
         );
   }
 
+  // WHAT: Opens the customer-facing BakeBridge website in a new browser tab.
+  // WHY: Gives visitors who accidentally landed on the admin URL an easy way back to the shop.
   Future<void> _openPublicWebsite() async {
     final uri = Uri.parse(AppConfig.publicWebsiteUrl);
     await launchUrl(uri, webOnlyWindowName: '_blank');
@@ -55,10 +78,12 @@ class _LoginFormSectionState extends ConsumerState<LoginFormSection> {
 
   @override
   Widget build(BuildContext context) {
+    // `ref.watch` rebuilds the form whenever `isBusy`, `errorMessage`, or `infoMessage` updates.
     final authState = ref.watch(authControllerProvider);
     final textTheme = Theme.of(context).textTheme;
     final isBusy = authState.isBusy;
 
+    // Use tighter card padding on narrow phone screens (<480px).
     final screenWidth = MediaQuery.sizeOf(context).width;
     final cardPadding = screenWidth < 480 ? 24.0 : 36.0;
 
@@ -71,7 +96,9 @@ class _LoginFormSectionState extends ConsumerState<LoginFormSection> {
         border: Border.all(color: BakeBridgeColors.border),
         boxShadow: BakeBridgeTheme.softShadow,
       ),
+      // `AutofillGroup` helps browsers/password managers autofill email and password together.
       child: AutofillGroup(
+        // `Form` links both fields to `_formKey` for combined validation.
         child: Form(
           key: _formKey,
           autovalidateMode: _hasSubmittedOnce
@@ -103,6 +130,7 @@ class _LoginFormSectionState extends ConsumerState<LoginFormSection> {
               ),
               const SizedBox(height: 24),
 
+              // Developer warning shown if app was run without Supabase `--dart-define` keys.
               if (!AppConfig.isSupabaseConfigured) ...[
                 _StatusBanner(
                   message:
@@ -112,6 +140,7 @@ class _LoginFormSectionState extends ConsumerState<LoginFormSection> {
                 const SizedBox(height: 16),
               ],
 
+              // Red error banner (e.g. wrong password or non-admin account).
               if (authState.errorMessage != null) ...[
                 _StatusBanner(
                   message: authState.errorMessage!,
@@ -120,6 +149,7 @@ class _LoginFormSectionState extends ConsumerState<LoginFormSection> {
                 const SizedBox(height: 16),
               ],
 
+              // Green confirmation banner (e.g. signed out or password updated).
               if (authState.infoMessage != null) ...[
                 _StatusBanner(
                   message: authState.infoMessage!,
@@ -136,6 +166,7 @@ class _LoginFormSectionState extends ConsumerState<LoginFormSection> {
                 ),
               ),
               const SizedBox(height: 8),
+              // Email input field with email keyboard type, autofill hint, and regex validation.
               TextFormField(
                 key: const Key('login_email_field'),
                 controller: _emailController,
@@ -164,6 +195,7 @@ class _LoginFormSectionState extends ConsumerState<LoginFormSection> {
               ),
               const SizedBox(height: 18),
 
+              // Password label row paired with the "Forgot Password?" navigation link.
               Wrap(
                 alignment: WrapAlignment.spaceBetween,
                 crossAxisAlignment: WrapCrossAlignment.center,
@@ -200,6 +232,7 @@ class _LoginFormSectionState extends ConsumerState<LoginFormSection> {
                 ],
               ),
               const SizedBox(height: 8),
+              // Password input field with show/hide eye toggle and Enter-to-submit support.
               TextFormField(
                 key: const Key('login_password_field'),
                 controller: _passwordController,
@@ -244,6 +277,7 @@ class _LoginFormSectionState extends ConsumerState<LoginFormSection> {
               ),
               const SizedBox(height: 24),
 
+              // Main Sign In button — disables itself and displays a spinner while signing in.
               ElevatedButton(
                 key: const Key('sign_in_button'),
                 onPressed: isBusy ? null : _submit,
@@ -262,6 +296,7 @@ class _LoginFormSectionState extends ConsumerState<LoginFormSection> {
               const Divider(),
               const SizedBox(height: 12),
 
+              // Footer link sending the user back to the public BakeBridge storefront.
               Center(
                 child: TextButton.icon(
                   key: const Key('back_to_website_link'),
@@ -281,6 +316,8 @@ class _LoginFormSectionState extends ConsumerState<LoginFormSection> {
   }
 }
 
+// WHAT: Colored alert banner shown above form fields for errors (red) or confirmations (green).
+// INPUTS/STATE: `message` text and `isError` flag.
 class _StatusBanner extends StatelessWidget {
   const _StatusBanner({
     required this.message,

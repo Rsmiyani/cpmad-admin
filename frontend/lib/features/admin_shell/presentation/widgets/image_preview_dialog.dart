@@ -1,8 +1,18 @@
+// FILE OVERVIEW:
+// Full-screen zoomable photo viewer (lightbox dialog) and clickable thumbnail tile.
+// Admins use this to inspect customer cake reference photos in detail, zoom/pan,
+// swipe between multiple images, or open the full image in a new browser tab.
+// Connects to: used by order detail pages and inquiry pages wherever cake photos appear.
+
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'package:bakebridge_admin/core/theme/app_theme.dart';
 
+// WHAT: Helper function that pops open the full-screen zoomable image viewer dialog.
+// WHY: Centralizes dialog setup so any page can preview network URLs or local assets with one function call.
+// INPUTS/STATE: `imageUrls` (online photos), `imageAssets` (bundled local images), `initialIndex`, `title`, `captions`.
+// HOW: Does nothing if there are 0 images; otherwise calls Flutter's `showDialog` with a dark 85% backdrop.
 /// Opens a full-screen zoomable lightbox dialog for network URLs or local assets.
 Future<void> showImagePreviewDialog(
   BuildContext context, {
@@ -15,6 +25,7 @@ Future<void> showImagePreviewDialog(
   final total = imageUrls.length + imageAssets.length;
   if (total == 0) return Future.value();
 
+  // Clamp guarantees `initialIndex` stays safely between 0 and `total - 1` so it never crashes.
   return showDialog<void>(
     context: context,
     barrierColor: Colors.black.withValues(alpha: 0.85),
@@ -28,6 +39,10 @@ Future<void> showImagePreviewDialog(
   );
 }
 
+// WHAT: The stateful modal popup displaying the zoomed image, title bar, prev/next arrows, and optional caption.
+// WHY: Needs `StatefulWidget` so clicking left/right arrows updates `_index` and swaps the displayed photo.
+// INPUTS/STATE: Lists of URLs/assets/captions, title, and current `_index` inside its State class.
+// HOW: Combines network URLs first and local assets second into one virtual gallery index.
 class _ImagePreviewDialog extends StatefulWidget {
   const _ImagePreviewDialog({
     required this.imageUrls,
@@ -47,11 +62,16 @@ class _ImagePreviewDialog extends StatefulWidget {
   State<_ImagePreviewDialog> createState() => _ImagePreviewDialogState();
 }
 
+// State class managing which image is currently shown in the gallery.
 class _ImagePreviewDialogState extends State<_ImagePreviewDialog> {
+  // Currently active image position across network URLs followed by local assets.
   late int _index;
 
+  // Total number of images across both lists.
   int get _total => widget.imageUrls.length + widget.imageAssets.length;
+  // True if the current index points to an online URL rather than a local asset.
   bool get _isNetwork => _index < widget.imageUrls.length;
+  // Returns the actual URL string or asset path for the currently visible image.
   String get _currentSource => _isNetwork
       ? widget.imageUrls[_index]
       : widget.imageAssets[_index - widget.imageUrls.length];
@@ -59,9 +79,14 @@ class _ImagePreviewDialogState extends State<_ImagePreviewDialog> {
   @override
   void initState() {
     super.initState();
+    // Start viewing the photo the user clicked on.
     _index = widget.initialIndex;
   }
 
+  // WHAT: Opens the currently viewed online photo in an external browser tab.
+  // WHY: Lets admins save or inspect the full-resolution file outside the popup.
+  // INPUTS/STATE: Checks `_isNetwork` and parses `_currentSource` as a `Uri`.
+  // HOW: Uses `url_launcher`'s `launchUrl` with `LaunchMode.externalApplication`.
   Future<void> _openInBrowser() async {
     if (!_isNetwork) return;
     final uri = Uri.tryParse(_currentSource);
@@ -140,6 +165,7 @@ class _ImagePreviewDialogState extends State<_ImagePreviewDialog> {
                       width: double.infinity,
                       constraints: const BoxConstraints(minHeight: 320),
                       color: Colors.black,
+                        // Pinch/scroll zoom and drag panning between 0.8x and 4.0x scale.
                       child: InteractiveViewer(
                         minScale: 0.8,
                         maxScale: 4.0,
@@ -172,6 +198,7 @@ class _ImagePreviewDialogState extends State<_ImagePreviewDialog> {
                         ),
                       ),
                     ),
+                    // Previous image arrow (only shown if multiple photos exist and not on the first photo).
                     if (_total > 1 && _index > 0)
                       Positioned(
                         left: 12,
@@ -184,6 +211,7 @@ class _ImagePreviewDialogState extends State<_ImagePreviewDialog> {
                           icon: const Icon(Icons.chevron_left_rounded),
                         ),
                       ),
+                    // Next image arrow (only shown if multiple photos exist and not on the last photo).
                     if (_total > 1 && _index < _total - 1)
                       Positioned(
                         right: 12,
@@ -200,6 +228,7 @@ class _ImagePreviewDialogState extends State<_ImagePreviewDialog> {
                 ),
               ),
 
+              // Optional caption strip at the bottom of the dialog.
               if (caption.trim().isNotEmpty)
                 Container(
                   width: double.infinity,
@@ -226,6 +255,10 @@ class _ImagePreviewDialogState extends State<_ImagePreviewDialog> {
   }
 }
 
+// WHAT: Small rounded image preview tile with a magnifying-glass zoom badge in the corner.
+// WHY: Gives admins a clear visual hint that clicking a cake photo opens the full-screen viewer.
+// INPUTS/STATE: `onTap` callback, either `imageUrl` or `imageAsset`, and tile `width`/`height`.
+// HOW: Displays loading spinner while downloading, "Unavailable" fallback on error, and overlays a zoom icon.
 /// Reusable clickable thumbnail tile with subtle zoom overlay icon.
 class ClickableCakeThumbnail extends StatelessWidget {
   const ClickableCakeThumbnail({

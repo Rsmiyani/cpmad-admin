@@ -1,43 +1,99 @@
+// ============================================================================
+// FILE OVERVIEW:
+// This file builds the "Order Detail" screen for a single order (e.g.,
+// `/orders/BB-1048`) in BakeBridge.
+// What this screen does:
+//   - Immediately marks the order as "checked/read" so its orange unread dot
+//     and sidebar badge count decrease automatically.
+//   - Shows a guided, step-by-step "Quick Actions" bar (Confirm -> Payment ->
+//     Start Preparing -> Mark Ready -> Pickup Reminder/Dispatch -> Delivered)
+//     with a live "Sending message..." spinner lock so buttons can't be double-clicked.
+//   - Shows "Other Actions" (Modify, Reschedule, Cancel, Refund) that open
+//     popup dialogs from `order_action_dialogs.dart`.
+//   - Displays a responsive desktop/mobile grid of cards: Cake Details & Totals,
+//     Customer Info, Fulfilment & Schedule (+ Google Maps link via `url_launcher`),
+//     Custom Cake Reference Photos (tap to enlarge), and Message & Notes.
+// ============================================================================
+
+// Core Flutter UI widgets (Container, Row, Column, Wrap, CircularProgressIndicator).
 import 'package:flutter/material.dart';
+// Riverpod widgets so this page stays live-synced with `ordersControllerProvider`.
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+// GoRouter for back navigation (`context.go('/orders')`).
 import 'package:go_router/go_router.dart';
+// Package that opens external links (Google Maps pin) in the browser or Maps app.
 import 'package:url_launcher/url_launcher.dart';
 
+// BakeBridge brand theme colors, shadows, and rounded corners.
 import 'package:bakebridge_admin/core/theme/app_theme.dart';
+// Shared portal layout wrapper + notice/error snackbar helpers (`showAdminNotice`).
 import 'package:bakebridge_admin/features/admin_shell/presentation/widgets/admin_portal_shell.dart';
+// Shared thumbnail widget and full-screen zoomable photo preview dialog.
 import 'package:bakebridge_admin/features/admin_shell/presentation/widgets/image_preview_dialog.dart';
+// Money formatter helper (`formatInr()`).
 import 'package:bakebridge_admin/features/dashboard/data/dashboard_overview_repository.dart';
+// Order data models and status/payment/fulfilment enums.
 import 'package:bakebridge_admin/features/orders/data/models/order_record.dart';
+// Riverpod providers for reading one order, running actions, and marking it read.
 import 'package:bakebridge_admin/features/orders/presentation/providers/orders_provider.dart';
+// Popup dialogs for Modify, Reschedule, Cancel, and Refund actions.
 import 'package:bakebridge_admin/features/orders/presentation/widgets/order_action_dialogs.dart';
+// Reusable colored status/payment/fulfilment pill chips.
 import 'package:bakebridge_admin/features/orders/presentation/widgets/order_status_badges.dart';
 
+// ----------------------------------------------------------------------------
+// WIDGET: OrderDetailPage (ConsumerStatefulWidget)
+// WHAT: Full detail & action screen for one specific order number.
+// WHY: Needs local state (`_sendingTemplate`) to lock action buttons and show
+//      a spinning loader while an API + WhatsApp notification call is in flight.
+// INPUTS/STATE: `orderNumber` (passed from the route URL, e.g., "BB-1048").
+// HOW: Delegates lifecycle, action handling, and layout to `_OrderDetailPageState`.
+// ----------------------------------------------------------------------------
 class OrderDetailPage extends ConsumerStatefulWidget {
   const OrderDetailPage({super.key, required this.orderNumber});
 
+  // Order code extracted from the URL path `/orders/:orderNumber`.
   final String orderNumber;
 
   @override
   ConsumerState<OrderDetailPage> createState() => _OrderDetailPageState();
 }
 
+// ----------------------------------------------------------------------------
+// STATE: _OrderDetailPageState
+// WHAT: Marks the opened order as checked, launches Google Maps links, runs
+//       order actions safely with spinner/error handling, and builds the UI.
+// WHY: Prevents accidental double-clicks that could send duplicate WhatsApp
+//      messages to a customer.
+// INPUTS/STATE:
+//   - `_sendingTemplate`: Name of the template currently being sent (null = idle).
+// HOW:
+//   - `initState()` and `didUpdateWidget()` mark the order as read.
+//   - `_runOrderAction()` locks all buttons, awaits the API call, shows a green
+//     success notice or red error banner, then always unlocks in `finally`.
+// ----------------------------------------------------------------------------
 class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
+  // Tracks which WhatsApp action is currently running (null when no call is active).
   String? _sendingTemplate;
 
   @override
   void initState() {
     super.initState();
+    // Opening this page immediately marks the order as seen/checked.
     _markCurrentOrderChecked();
   }
 
   @override
   void didUpdateWidget(covariant OrderDetailPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    // If the user jumped directly from one order URL to another, mark the new one read too.
     if (oldWidget.orderNumber != widget.orderNumber) {
       _markCurrentOrderChecked();
     }
   }
 
+  // Schedules marking the order checked right after the current build tick
+  // (Riverpod forbids modifying providers directly inside initState).
   void _markCurrentOrderChecked() {
     Future.microtask(() {
       if (mounted) {
@@ -48,33 +104,54 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
     });
   }
 
+  // Opens the customer's shared delivery pin in Google Maps / external browser.
   Future<void> _openMapsUrl(BuildContext context, String url) async {
+    // Parse text into a valid Uri object; stop silently if malformed.
     final uri = Uri.tryParse(url);
     if (uri == null) return;
+    // Ask the OS/browser to open the map externally (outside the dashboard app).
     final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    // If opening failed and the page is still visible, show a fallback notice.
     if (!launched && context.mounted) {
       showAdminNotice(context, 'Could not open map link: $url');
     }
   }
 
+  // --------------------------------------------------------------------------
+  // METHOD: _runOrderAction
+  // WHAT: Central wrapper for executing ANY order update button safely.
+  // WHY: Guarantees only one WhatsApp update runs at a time, shows a loading
+  //      spinner on the exact clicked button, handles errors cleanly, and
+  //      always unlocks the UI even if the server fails.
+  // INPUTS/STATE: `action` async callback, friendly `label`, and `templateName`.
+  // HOW: Sets `_sendingTemplate` -> `await action()` -> success notice OR
+  //      `catch` error toast -> `finally` clears `_sendingTemplate`.
+  // --------------------------------------------------------------------------
   Future<void> _runOrderAction(
     Future<OrderRecord> Function() action, {
     required String label,
     required String templateName,
   }) async {
+    // Guard against double-taps while another request is already running.
     if (_sendingTemplate != null) return;
+    // Trigger rebuild to disable buttons and display the sending spinner.
     setState(() => _sendingTemplate = templateName);
     try {
+      // Wait for the backend API update + WhatsApp trigger to finish.
       await action();
+      // Bail out if user navigated away before the request returned.
       if (!mounted) return;
+      // Show green confirmation toast at the bottom/top of the portal shell.
       showAdminNotice(
         context,
         '$label · Customer notified on WhatsApp',
       );
     } catch (err) {
       if (!mounted) return;
+      // Show clear red error banner if anything went wrong.
       showAdminError(context, err.toString());
     } finally {
+      // `finally` always runs (success or error) so buttons never get stuck locked.
       if (mounted) {
         setState(() => _sendingTemplate = null);
       }
@@ -84,9 +161,12 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
   @override
   Widget build(BuildContext context) {
     final orderNumber = widget.orderNumber;
+    // Watch just this single order so the UI updates automatically after actions.
     final orderAsync = ref.watch(orderByNumberProvider(orderNumber));
+    // Grab the controller notifier to invoke action methods on button taps.
     final notifier = ref.read(ordersControllerProvider.notifier);
     final textTheme = Theme.of(context).textTheme;
+    // True whenever ANY action button is waiting on the backend.
     final isSending = _sendingTemplate != null;
 
     return AdminPortalShell(
@@ -94,6 +174,7 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
       pageTitle: 'Order $orderNumber',
       pageSubtitle: 'Full order details & quick customer updates',
       mobileTitle: orderNumber,
+      // Back button returning directly to the Orders list page.
       headerLeading: OutlinedButton.icon(
         key: const Key('back_to_orders_button'),
         onPressed: () => context.go('/orders'),
@@ -105,6 +186,7 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
         ),
       ),
       headerActions: [
+        // Manual reload icon button fetching fresh data from the backend.
         IconButton(
           key: const Key('order_detail_refresh_button'),
           tooltip: 'Refresh order',
@@ -112,6 +194,7 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
           icon: const Icon(Icons.refresh_rounded),
         ),
       ],
+      // Handle all 3 async states: loading, error, and loaded (including null/not found).
       body: orderAsync.when(
         loading: () => const Center(
           child: CircularProgressIndicator(color: BakeBridgeColors.primary),
@@ -140,6 +223,7 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
           ),
         ),
         data: (order) {
+          // Friendly empty view if the URL contains an unknown order number.
           if (order == null) {
             return Center(
               child: Padding(
@@ -175,11 +259,13 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
             );
           }
 
+          // Boolean flags used to enable/disable buttons in strict sequential order.
           final isCancelled = order.orderStatus == OrdersStatus.cancelled;
           final isCompleted = order.orderStatus == OrdersStatus.completed;
           final isPaid = order.paymentStatus == OrderPaymentStatus.paid;
           final isRefunded = order.paymentStatus == OrderPaymentStatus.refunded;
           final isPickup = order.fulfillmentType == OrderFulfillmentType.pickup;
+          // Convert status enum to a numeric step index so we know which steps are done.
           final statusRank = switch (order.orderStatus) {
             OrdersStatus.pending => 0,
             OrdersStatus.confirmed => 1,
@@ -189,8 +275,11 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
             OrdersStatus.completed => 5,
             OrdersStatus.cancelled => -1,
           };
+          // Pickup has 5 workflow steps; Delivery has 6 (includes Dispatch).
           final totalSteps = isPickup ? 5 : 6;
+          // Checkmark flags showing completed steps in green.
           final confirmDone = !isCancelled && statusRank >= 1;
+          // Payment step unlocks right after Confirm while order is still unpaid.
           final paymentActive = !isCancelled &&
               order.orderStatus == OrdersStatus.confirmed &&
               !isPaid &&
@@ -199,6 +288,7 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
           final preparingDone = !isCancelled && statusRank >= 2;
           final readyDone = !isCancelled && statusRank >= 3;
           final dispatchedDone = !isCancelled && statusRank >= 4;
+          // Badge text displayed on the top-right of the Quick Actions card.
           final stepLabel = isCancelled
               ? 'Order Cancelled'
               : isCompleted
@@ -247,6 +337,7 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
                                   ),
                                 ),
                               ),
+                              // Swap the step badge with a live "Sending message..." pill while loading.
                               if (isSending)
                                 Container(
                                   key: const Key('action_sending_banner'),
@@ -281,6 +372,7 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
                                   ),
                                 )
                               else
+                                // Shows current progress like "Step 2 of 6 · Collect Payment".
                                 Container(
                                   key: const Key('order_step_badge'),
                                   padding: const EdgeInsets.symmetric(
@@ -325,11 +417,13 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
                           ),
                           const SizedBox(height: 16),
                           // Row 1: Strict sequential Order Flow with arrows
+                          // Each button unlocks ONLY when the previous stage is finished.
                           Wrap(
                             spacing: 6,
                             runSpacing: 10,
                             crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
+                              // Step 1: Confirm Order (enabled only while Pending).
                               _TemplateActionButton(
                                 key: const Key('action_confirm_order'),
                                 label: 'Confirm',
@@ -349,6 +443,7 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
                                         ),
                               ),
                               _FlowArrow(isDone: confirmDone),
+                              // Step 2: Grouped Payment buttons (Reminder + Payment Received).
                               _StepGroup(
                                 isActive: paymentActive,
                                 isDone: paymentDone,
@@ -390,6 +485,7 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
                                 ],
                               ),
                               _FlowArrow(isDone: paymentDone),
+                              // Step 3: Start Preparing (requires Confirmed + Paid).
                               _TemplateActionButton(
                                 key: const Key('action_start_preparing'),
                                 label: 'Start Preparing',
@@ -410,6 +506,7 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
                                         ),
                               ),
                               _FlowArrow(isDone: preparingDone),
+                              // Step 4: Mark Ready (requires Preparing).
                               _TemplateActionButton(
                                 key: const Key('action_mark_ready'),
                                 label: 'Mark Ready',
@@ -428,6 +525,8 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
                                         ),
                               ),
                               _FlowArrow(isDone: readyDone),
+                              // Step 5/6 branch: Pickup orders show Reminder + Mark Delivered;
+                              // Delivery orders show Dispatch -> Mark Delivered.
                               if (isPickup)
                                 _StepGroup(
                                   isActive: order.orderStatus == OrdersStatus.ready,
@@ -518,7 +617,8 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
                           const SizedBox(height: 16),
                           const Divider(height: 1),
                           const SizedBox(height: 14),
-                          // Row 2: Secondary order actions
+                          // Row 2: Secondary order actions (Modify, Reschedule, Cancel, Refund).
+                          // Each opens a confirmation/form dialog before making an API call.
                           Wrap(
                             spacing: 10,
                             runSpacing: 10,
@@ -534,6 +634,7 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
                                   ),
                                 ),
                               ),
+                              // Opens ModifyOrderDialog (cake message, notes, price).
                               _TemplateActionButton(
                                 key: const Key('action_modify'),
                                 label: 'Modify',
@@ -547,6 +648,7 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
                                           context,
                                           order,
                                         );
+                                        // Stop if user clicked Cancel or navigated away.
                                         if (res == null || !context.mounted) return;
                                         await _runOrderAction(
                                           () => notifier.modifyOrder(
@@ -560,6 +662,7 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
                                         );
                                       },
                               ),
+                              // Opens RescheduleOrderDialog (new date & time slot).
                               _TemplateActionButton(
                                 key: const Key('action_reschedule'),
                                 label: 'Reschedule',
@@ -585,6 +688,7 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
                                         );
                                       },
                               ),
+                              // Red destructive button opening the reusable reason dialog for Cancel.
                               _TemplateActionButton(
                                 key: const Key('action_cancel'),
                                 label: 'Cancel',
@@ -616,6 +720,7 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
                                         );
                                       },
                               ),
+                              // Red destructive button for Refund (allowed only if Paid or Cancelled, and not already refunded).
                               _TemplateActionButton(
                                 key: const Key('action_refund'),
                                 label: 'Refund',
@@ -657,9 +762,11 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
                     const SizedBox(height: 20),
 
                     // Responsive balanced detail layout
+                    // Uses 2 columns on desktop (>= 900px) and 1 stacked column on mobile.
                     LayoutBuilder(
                       builder: (context, constraints) {
                         final wide = constraints.maxWidth >= 900;
+                        // Shared fulfilment card reused in both desktop and mobile trees.
                         final fulfillmentCard = _FulfillmentCard(
                           order: order,
                           onOpenMaps: order.deliveryMapsUrl == null
@@ -667,6 +774,7 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
                               : () => _openMapsUrl(context, order.deliveryMapsUrl!),
                         );
 
+                        // Desktop layout: 60% left column / 40% right column, equal card heights via IntrinsicHeight.
                         if (wide) {
                           return Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -699,6 +807,7 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
                                 ),
                               ),
                               const SizedBox(height: 20),
+                              // If custom cake photos exist, split row 60/40 with Notes; else Notes takes full width.
                               if (order.customCake != null)
                                 IntrinsicHeight(
                                   child: Row(
@@ -725,6 +834,7 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
                           );
                         }
 
+                        // Mobile/tablet layout: stack every card cleanly top-to-bottom.
                         return Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
@@ -754,6 +864,13 @@ class _OrderDetailPageState extends ConsumerState<OrderDetailPage> {
   }
 }
 
+// ----------------------------------------------------------------------------
+// WIDGET: _FlowArrow (private)
+// WHAT: Draws a tiny horizontal connector line + chevron arrow between steps.
+// WHY: Visually guides the bakery owner left-to-right through the workflow.
+// INPUTS/STATE: `isDone` (turns green when the previous step is complete).
+// HOW: Uses a `Stack` layering a thin horizontal Container and an arrow Icon.
+// ----------------------------------------------------------------------------
 class _FlowArrow extends StatelessWidget {
   const _FlowArrow({required this.isDone});
 
@@ -784,6 +901,14 @@ class _FlowArrow extends StatelessWidget {
   }
 }
 
+// ----------------------------------------------------------------------------
+// WIDGET: _StepGroup (private)
+// WHAT: Soft tinted pill box grouping two buttons that belong to the same step
+//       (e.g., Payment Reminder + Payment Received, or Pickup Reminder + Delivered).
+// WHY: Shows the user that both buttons sit inside the same workflow step.
+// INPUTS/STATE: `children`, `isActive` (primary tint), `isDone` (green tint).
+// HOW: Picks background/border color based on done/active/idle state.
+// ----------------------------------------------------------------------------
 class _StepGroup extends StatelessWidget {
   const _StepGroup({
     required this.children,
@@ -824,6 +949,18 @@ class _StepGroup extends StatelessWidget {
   }
 }
 
+// ----------------------------------------------------------------------------
+// WIDGET: _TemplateActionButton (private)
+// WHAT: Smart reusable button for every Quick Action and Other Action.
+// WHY: Handles 4 visual states automatically:
+//   1. Done (`isDone`): Disabled green button with a checkmark icon.
+//   2. Loading (`isLoading`): Disabled button with spinning wheel + "Sending...".
+//   3. Primary active (`isPrimary`): Highlighted filled button for the next step.
+//   4. Normal / Success / Destructive / Disabled outlined button.
+// INPUTS/STATE: label, templateName, icon, onPressed, and style state flags.
+// HOW: Checks flags in priority order (`isDone`, then `isPrimary`, then outlined)
+//      to render the right button appearance.
+// ----------------------------------------------------------------------------
 class _TemplateActionButton extends StatelessWidget {
   const _TemplateActionButton({
     super.key,
@@ -852,6 +989,7 @@ class _TemplateActionButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final enabled = onPressed != null;
 
+    // Visual State 1: Completed step — soft green disabled button with checkmark.
     if (isDone && !isLoading) {
       return OutlinedButton.icon(
         onPressed: null,
@@ -872,6 +1010,7 @@ class _TemplateActionButton extends StatelessWidget {
       );
     }
 
+    // Visual State 2: Highlighted main next step (or spinning while sending).
     if (isPrimary && (enabled || isLoading)) {
       return Tooltip(
         message: 'Updates order & notifies customer',
@@ -899,6 +1038,7 @@ class _TemplateActionButton extends StatelessWidget {
       );
     }
 
+    // Compute foreground & border color for standard/success/destructive/disabled buttons.
     final fg = (!enabled && !isLoading)
         ? BakeBridgeColors.textSubtle
         : isDestructive
@@ -916,6 +1056,7 @@ class _TemplateActionButton extends StatelessWidget {
                     ? BakeBridgeColors.primaryHover
                     : BakeBridgeColors.border;
 
+    // Visual State 3/4: Outlined button (with spinner when `isLoading` is true).
     return Tooltip(
       message: 'Updates order & notifies customer',
       child: OutlinedButton.icon(
@@ -945,6 +1086,15 @@ class _TemplateActionButton extends StatelessWidget {
   }
 }
 
+// ----------------------------------------------------------------------------
+// WIDGET: _DetailCard (private reusable card wrapper)
+// WHAT: White rounded card with an icon, bold title, optional trailing badge,
+//       divider line, and child content.
+// WHY: Keeps every section card on Order Detail looking uniform and clean.
+// INPUTS/STATE: title, icon, child, optional trailing widget, expandChild flag.
+// HOW: When `expandChild` is true (desktop mode), wraps `child` in `Expanded`
+//      so totals push neatly to the bottom of tall stretched cards.
+// ----------------------------------------------------------------------------
 class _DetailCard extends StatelessWidget {
   const _DetailCard({
     required this.title,
@@ -1000,6 +1150,15 @@ class _DetailCard extends StatelessWidget {
   }
 }
 
+// ----------------------------------------------------------------------------
+// WIDGET: _CakeDetailsCard (private)
+// WHAT: Lists every cake item ordered (product code, name, weight, qty × price)
+//       plus the Final Total, Amount Paid, and Balance Due summary box.
+// WHY: Gives bakers and billing staff a complete invoice-style breakdown.
+// INPUTS/STATE: `order` and `stretchFooter` (aligns totals box on desktop).
+// HOW: Shows green "Eggless" pill if applicable, payment badge, maps items,
+//      and displays ₹0 balance due if the order was refunded.
+// ----------------------------------------------------------------------------
 class _CakeDetailsCard extends StatelessWidget {
   const _CakeDetailsCard({
     required this.order,
@@ -1021,6 +1180,7 @@ class _CakeDetailsCard extends StatelessWidget {
         runSpacing: 6,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
+          // Only show the green Eggless tag when requested by the customer.
           if (order.isEggless)
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
@@ -1041,6 +1201,7 @@ class _CakeDetailsCard extends StatelessWidget {
       ),
       child: Column(
         children: [
+          // Renders one line-item row for each cake inside `order.items`.
           ...order.items.map(
             (item) => Padding(
               padding: const EdgeInsets.only(bottom: 12),
@@ -1092,6 +1253,7 @@ class _CakeDetailsCard extends StatelessWidget {
               ),
             ),
           ),
+          // Push the price summary box to the bottom on stretched desktop cards.
           if (stretchFooter) const Spacer() else const SizedBox(height: 8),
           Container(
             padding: const EdgeInsets.all(14),
@@ -1125,6 +1287,7 @@ class _CakeDetailsCard extends StatelessWidget {
                 const SizedBox(height: 10),
                 _InfoRow(label: 'Amount Paid', value: formatInr(order.amountPaid)),
                 const SizedBox(height: 6),
+                // Show ₹0 balance due for refunded orders instead of misleadingly showing full price.
                 _InfoRow(
                   label: 'Balance Due',
                   value: order.paymentStatus == OrderPaymentStatus.refunded
@@ -1140,6 +1303,17 @@ class _CakeDetailsCard extends StatelessWidget {
   }
 }
 
+// ----------------------------------------------------------------------------
+// WIDGET: _CustomCakeReferenceCard (private)
+// WHAT: Displays custom cake request code, flavour, photo captions, and
+//       clickable reference photo thumbnails (online URLs + local preview assets).
+// WHY: Bakers need to zoom in on customer inspiration photos when decorating
+//      custom-designed cakes.
+// INPUTS/STATE: `custom` (a CustomCakeReference object).
+// HOW: Uses `List.generate` to create `ClickableCakeThumbnail` widgets; tapping
+//      any thumbnail opens `showImagePreviewDialog()` starting at that exact
+//      photo index (`imageUrls.length + i` for asset photos).
+// ----------------------------------------------------------------------------
 class _CustomCakeReferenceCard extends StatelessWidget {
   const _CustomCakeReferenceCard({required this.custom});
 
@@ -1166,6 +1340,7 @@ class _CustomCakeReferenceCard extends StatelessWidget {
             'Flavour: ${custom.flavour}',
             style: textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w700),
           ),
+          // Show customer captions in quotes when available.
           if (custom.photoCaptions.isNotEmpty) ...[
             const SizedBox(height: 6),
             ...custom.photoCaptions.map(
@@ -1184,6 +1359,7 @@ class _CustomCakeReferenceCard extends StatelessWidget {
               spacing: 12,
               runSpacing: 12,
               children: [
+                // Live backend photo URLs (production).
                 ...List.generate(
                   custom.imageUrls.length,
                   (i) => ClickableCakeThumbnail(
@@ -1199,6 +1375,7 @@ class _CustomCakeReferenceCard extends StatelessWidget {
                     ),
                   ),
                 ),
+                // Local bundled asset photos (sample/preview mode).
                 ...List.generate(
                   custom.imageAssets.length,
                   (i) => ClickableCakeThumbnail(
@@ -1208,6 +1385,7 @@ class _CustomCakeReferenceCard extends StatelessWidget {
                       context,
                       imageUrls: custom.imageUrls,
                       imageAssets: custom.imageAssets,
+                      // Offset index so asset photos start right after URL photos in the viewer.
                       initialIndex: custom.imageUrls.length + i,
                       title: 'Custom Cake ${custom.requestCode}',
                       captions: custom.photoCaptions,
@@ -1231,6 +1409,14 @@ class _CustomCakeReferenceCard extends StatelessWidget {
   }
 }
 
+// ----------------------------------------------------------------------------
+// WIDGET: _NotesCard (private)
+// WHAT: Shows "Message on Cake" and "Special Instructions".
+// WHY: Keeps baking-critical notes easy to read and impossible to miss.
+// INPUTS/STATE: `order` and `wideLayout` (side-by-side split on desktop when
+//               there is no custom cake photo card beside it).
+// HOW: Displays friendly fallbacks ("None provided" / "No extra notes.") when empty.
+// ----------------------------------------------------------------------------
 class _NotesCard extends StatelessWidget {
   const _NotesCard({
     required this.order,
@@ -1286,6 +1472,7 @@ class _NotesCard extends StatelessWidget {
     return _DetailCard(
       title: 'Message & Notes',
       icon: Icons.sticky_note_2_outlined,
+      // Split side-by-side with a vertical divider on wide full-width rows.
       child: wideLayout
           ? IntrinsicHeight(
               child: Row(
@@ -1309,6 +1496,13 @@ class _NotesCard extends StatelessWidget {
   }
 }
 
+// ----------------------------------------------------------------------------
+// WIDGET: _CustomerInfoCard (private)
+// WHAT: Compact card displaying the customer's name and WhatsApp phone number.
+// WHY: Lets bakery staff quickly identify or call the customer if needed.
+// INPUTS/STATE: `order`.
+// HOW: Reuses `_DetailCard` and two `_InfoRow` widgets.
+// ----------------------------------------------------------------------------
 class _CustomerInfoCard extends StatelessWidget {
   const _CustomerInfoCard({required this.order});
 
@@ -1331,6 +1525,15 @@ class _CustomerInfoCard extends StatelessWidget {
   }
 }
 
+// ----------------------------------------------------------------------------
+// WIDGET: _FulfillmentCard (private)
+// WHAT: Shows Pickup vs Delivery badge, due date, time slot, delivery address
+//       label, and an "Open in Google Maps" button for delivery orders.
+// WHY: Gives dispatchers exact timing and one-click GPS navigation.
+// INPUTS/STATE: `order` and optional `onOpenMaps` callback.
+// HOW: Conditionally displays address & Maps button only when fulfillmentType
+//      is `delivery` and a map URL exists.
+// ----------------------------------------------------------------------------
 class _FulfillmentCard extends StatelessWidget {
   const _FulfillmentCard({required this.order, this.onOpenMaps});
 
@@ -1342,6 +1545,7 @@ class _FulfillmentCard extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
     return _DetailCard(
       title: 'Fulfilment & Schedule',
+      // Truck icon for delivery, storefront icon for store pickup.
       icon: order.fulfillmentType == OrderFulfillmentType.delivery
           ? Icons.local_shipping_outlined
           : Icons.storefront_outlined,
@@ -1352,6 +1556,7 @@ class _FulfillmentCard extends StatelessWidget {
           _InfoRow(label: 'Date', value: order.scheduledDate),
           const SizedBox(height: 10),
           _InfoRow(label: 'Time Slot', value: order.scheduledSlot),
+          // Delivery-only section: address text + Google Maps pin launcher.
           if (order.fulfillmentType == OrderFulfillmentType.delivery) ...[
             const SizedBox(height: 12),
             Text(
@@ -1371,6 +1576,7 @@ class _FulfillmentCard extends StatelessWidget {
                   style: textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
                 ),
               ),
+            // Opens the shared map link using `url_launcher`.
             if (onOpenMaps != null)
               OutlinedButton.icon(
                 key: const Key('open_delivery_maps_button'),
@@ -1388,6 +1594,14 @@ class _FulfillmentCard extends StatelessWidget {
   }
 }
 
+// ----------------------------------------------------------------------------
+// WIDGET: _InfoRow (private)
+// WHAT: Simple two-column label/value line (muted label on left, bold value on right).
+// WHY: Reused across Cake Details, Customer Info, and Fulfilment cards.
+// INPUTS/STATE: `label` and `value` strings.
+// HOW: Wraps value in `Flexible` with right alignment so long addresses or
+//      phone numbers wrap cleanly instead of causing overflow errors.
+// ----------------------------------------------------------------------------
 class _InfoRow extends StatelessWidget {
   const _InfoRow({required this.label, required this.value});
 

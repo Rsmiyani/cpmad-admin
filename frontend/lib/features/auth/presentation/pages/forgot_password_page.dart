@@ -1,3 +1,8 @@
+// FILE OVERVIEW:
+// The `/forgot-password` screen where an administrator enters their email address
+// to receive a secure Supabase password-reset link.
+// Connects to: `app_router.dart` (`/forgot-password`) and `auth_provider.dart`.
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -6,6 +11,9 @@ import 'package:bakebridge_admin/core/theme/app_theme.dart';
 import 'package:bakebridge_admin/features/auth/presentation/providers/auth_provider.dart';
 import 'package:bakebridge_admin/features/auth/presentation/widgets/bakebridge_logo.dart';
 
+// WHAT: Page allowing admins to request a password-reset email.
+// WHY: Gives locked-out admins a safe self-service recovery flow.
+// INPUTS/STATE: Watches `authControllerProvider` for loading/banner state; local form/email state.
 class ForgotPasswordPage extends ConsumerStatefulWidget {
   const ForgotPasswordPage({super.key});
 
@@ -13,21 +21,29 @@ class ForgotPasswordPage extends ConsumerStatefulWidget {
   ConsumerState<ForgotPasswordPage> createState() => _ForgotPasswordPageState();
 }
 
+// State class managing the email form, validation flag, and email regex pattern.
 class _ForgotPasswordPageState extends ConsumerState<ForgotPasswordPage> {
+  // Connects to the `Form` widget so we can validate email input before sending.
   final _formKey = GlobalKey<FormState>();
+  // Reads the administrator's typed email address.
   final _emailController = TextEditingController();
+  // Keeps error messages hidden until the user taps "Send Reset Link" once.
   bool _hasSubmitted = false;
 
+  // Regular expression checking basic valid email format like `name@domain.com`.
   static final RegExp _emailRegex = RegExp(
     r'^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$',
   );
 
+  // Frees the text controller when leaving the page to prevent memory leaks.
   @override
   void dispose() {
     _emailController.dispose();
     super.dispose();
   }
 
+  // WHAT: Validates the email format and triggers `sendPasswordReset` on `AuthController`.
+  // WHY: Prevents wasted network calls on empty or malformed email addresses.
   Future<void> _submit() async {
     setState(() {
       _hasSubmitted = true;
@@ -41,6 +57,7 @@ class _ForgotPasswordPageState extends ConsumerState<ForgotPasswordPage> {
 
   @override
   Widget build(BuildContext context) {
+    // `ref.watch` rebuilds this screen when loading state or error/info banners change.
     final authState = ref.watch(authControllerProvider);
     final textTheme = Theme.of(context).textTheme;
 
@@ -59,6 +76,7 @@ class _ForgotPasswordPageState extends ConsumerState<ForgotPasswordPage> {
                 border: Border.all(color: BakeBridgeColors.border),
                 boxShadow: BakeBridgeTheme.softShadow,
               ),
+              // `Form` groups email validation under `_formKey`.
               child: Form(
                 key: _formKey,
                 autovalidateMode: _hasSubmitted
@@ -89,6 +107,7 @@ class _ForgotPasswordPageState extends ConsumerState<ForgotPasswordPage> {
                     ),
                     const SizedBox(height: 24),
 
+                    // Show red error banner if sending failed.
                     if (authState.errorMessage != null) ...[
                       _MessageCard(
                         message: authState.errorMessage!,
@@ -97,6 +116,7 @@ class _ForgotPasswordPageState extends ConsumerState<ForgotPasswordPage> {
                       const SizedBox(height: 16),
                     ],
 
+                    // Show green confirmation banner after requesting the reset email.
                     if (authState.infoMessage != null) ...[
                       _MessageCard(
                         message: authState.infoMessage!,
@@ -113,6 +133,7 @@ class _ForgotPasswordPageState extends ConsumerState<ForgotPasswordPage> {
                       ),
                     ),
                     const SizedBox(height: 8),
+                    // Administrator email input box with keyboard email layout and Enter-to-submit.
                     TextFormField(
                       key: const Key('forgot_email_field'),
                       controller: _emailController,
@@ -140,6 +161,7 @@ class _ForgotPasswordPageState extends ConsumerState<ForgotPasswordPage> {
                       },
                     ),
                     const SizedBox(height: 24),
+                    // Primary action button — disabled with spinner while email request is running.
                     ElevatedButton(
                       key: const Key('send_reset_link_button'),
                       onPressed: authState.isBusy ? null : _submit,
@@ -155,6 +177,7 @@ class _ForgotPasswordPageState extends ConsumerState<ForgotPasswordPage> {
                           : const Text('Send Reset Link'),
                     ),
                     const SizedBox(height: 16),
+                    // Clears old banners and navigates back to `/login`.
                     Center(
                       child: TextButton.icon(
                         key: const Key('back_to_login_button'),
@@ -184,6 +207,8 @@ class _ForgotPasswordPageState extends ConsumerState<ForgotPasswordPage> {
   }
 }
 
+// WHAT: Colored alert card used to show success (green) or error (red) messages on Forgot Password.
+// INPUTS/STATE: `message` (display text) and `isError` (selects red vs green colors & icon).
 class _MessageCard extends StatelessWidget {
   const _MessageCard({required this.message, required this.isError});
 

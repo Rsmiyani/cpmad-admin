@@ -1,3 +1,14 @@
+// ============================================================================
+// FILE OVERVIEW: customers_page.dart
+// What this file does: Displays the read-only Customers directory populated
+// from WhatsApp orders, including summary KPI cards, a live search bar, a
+// responsive customer table (desktop) / card list (mobile), and a slide-up
+// detail sheet showing a customer's saved map pins and past order history.
+// How it fits into BakeBridge: Gives the baker a quick CRM view of every
+// customer without manual data entry. Uses Riverpod for state/filtering,
+// GoRouter to jump to orders, and `url_launcher` to open Google Maps pins.
+// ============================================================================
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -12,6 +23,14 @@ import 'package:bakebridge_admin/features/orders/data/models/order_record.dart';
 import 'package:bakebridge_admin/features/orders/presentation/providers/orders_provider.dart';
 import 'package:bakebridge_admin/features/orders/presentation/widgets/order_status_badges.dart';
 
+// ----------------------------------------------------------------------------
+// WHAT: Main Customers directory screen (`ConsumerStatefulWidget`).
+// WHY:  Needs both Riverpod (`Consumer`) to watch customer data AND local
+//       widget lifecycle (`Stateful`) to own/dispose the search TextEditingController.
+// INPUTS/STATE: Creates `_CustomersPageState`.
+// HOW:  Syncs search text with Riverpod, silently refreshes customers on open,
+//       and renders KPIs, search bar, responsive list/table, and detail sheet.
+// ----------------------------------------------------------------------------
 class CustomersPage extends ConsumerStatefulWidget {
   const CustomersPage({super.key});
 
@@ -19,13 +38,32 @@ class CustomersPage extends ConsumerStatefulWidget {
   ConsumerState<CustomersPage> createState() => _CustomersPageState();
 }
 
+// ----------------------------------------------------------------------------
+// WHAT: State class managing the search input controller, map launcher, detail
+//       bottom sheet, and full Customers page layout.
+// WHY:  TextEditingController must be initialized once and disposed on exit.
+// INPUTS/STATE: Owns `_searchCtrl`; watches `customersListProvider`,
+//               `filteredCustomersProvider`, and `customersSearchProvider`.
+// HOW:  See individual lifecycle and helper methods below.
+// ----------------------------------------------------------------------------
 class _CustomersPageState extends ConsumerState<CustomersPage> {
+  // Controls the text inside the Search box (lets us pre-fill and clear it).
   final _searchCtrl = TextEditingController();
 
+  // --------------------------------------------------------------------------
+  // WHAT: Runs once when the Customers page first opens.
+  // WHY:  Restores any previously typed search query and triggers a quiet
+  //       background refresh so the admin always sees up-to-date customers.
+  // INPUTS/STATE: Reads `customersSearchProvider`; calls `refreshSilently()`.
+  // HOW:  `Future.microtask` delays the refresh until right after the first
+  //       build finishes so Riverpod doesn't complain about mid-build updates.
+  // --------------------------------------------------------------------------
   @override
   void initState() {
     super.initState();
+    // Restore whatever search query was already saved in Riverpod.
     _searchCtrl.text = ref.read(customersSearchProvider);
+    // Run silent background refresh immediately after mount (if still on screen).
     Future.microtask(() {
       if (mounted) {
         ref.read(customersControllerProvider.notifier).refreshSilently();
@@ -33,24 +71,50 @@ class _CustomersPageState extends ConsumerState<CustomersPage> {
     });
   }
 
+  // --------------------------------------------------------------------------
+  // WHAT: Cleans up the search TextEditingController when leaving the page.
+  // WHY:  Prevents memory leaks.
+  // INPUTS/STATE: `_searchCtrl`.
+  // HOW:  Disposes `_searchCtrl`, then calls `super.dispose()`.
+  // --------------------------------------------------------------------------
   @override
   void dispose() {
     _searchCtrl.dispose();
     super.dispose();
   }
 
+  // --------------------------------------------------------------------------
+  // WHAT: Opens a saved Google Maps URL outside the app (browser or Maps app).
+  // WHY:  So the baker or delivery rider can navigate straight to the pin.
+  // INPUTS/STATE: `context` (for showing a warning notice) and raw `url` string.
+  // HOW:
+  //   1. `Uri.tryParse` safely converts the text URL into a Uri object.
+  //   2. `await launchUrl(..., externalApplication)` asks the OS to open it.
+  //   3. If launching fails (and widget is still mounted), shows an admin notice.
+  // --------------------------------------------------------------------------
   Future<void> _openMapsUrl(BuildContext context, String url) async {
+    // Parse safely; stop immediately if the URL string is invalid/malformed.
     final uri = Uri.tryParse(url);
     if (uri == null) return;
+    // Ask the phone/browser OS to open the link in an external app (e.g. Maps).
     final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    // Check `context.mounted` after `await` before showing UI on that context.
     if (!launched && context.mounted) {
       showAdminNotice(context, 'Could not open map link: $url');
     }
   }
 
+  // --------------------------------------------------------------------------
+  // WHAT: Pops up a slide-up modal bottom sheet with one customer's details.
+  // WHY:  Shows saved delivery pins and past orders without leaving the directory.
+  // INPUTS/STATE: `context` and the tapped `customer` record.
+  // HOW:  Calls `showModalBottomSheet` rendering `_CustomerDetailSheet`. When
+  //       an order is tapped, closes the sheet first, then navigates via GoRouter.
+  // --------------------------------------------------------------------------
   void _showCustomerDetailSheet(BuildContext context, CustomerRecord customer) {
     showModalBottomSheet<void>(
       context: context,
+      // Allows the sheet to grow taller (up to 85% height) for long histories.
       isScrollControlled: true,
       backgroundColor: BakeBridgeColors.card,
       shape: const RoundedRectangleBorder(
@@ -58,6 +122,7 @@ class _CustomersPageState extends ConsumerState<CustomersPage> {
       ),
       builder: (sheetContext) => _CustomerDetailSheet(
         customer: customer,
+        // Close the bottom sheet first, then route to /orders/<orderNumber>.
         onOpenOrder: (orderNumber) {
           Navigator.of(sheetContext).pop();
           context.go('/orders/$orderNumber');
@@ -67,18 +132,32 @@ class _CustomersPageState extends ConsumerState<CustomersPage> {
     );
   }
 
+  // --------------------------------------------------------------------------
+  // WHAT: Builds the Customers page UI with refresh button, KPIs, search, and list.
+  // WHY:  Automatically rebuilds when customers load or the search text changes.
+  // INPUTS/STATE: Watches full customer list, filtered list, and search query.
+  // HOW:  Uses `allCustomersAsync.when(...)` for loading/error/data states,
+  //       computes summary totals via `fold`, and uses LayoutBuilder to switch
+  //       between mobile cards (< 780px) and a 6-column desktop table (>= 780px).
+  // --------------------------------------------------------------------------
   @override
   Widget build(BuildContext context) {
+    // Full unfiltered list (used for KPI totals and overall loading/error state).
     final allCustomersAsync = ref.watch(customersListProvider);
+    // Filtered subset matching the current search box text.
     final filteredAsync = ref.watch(filteredCustomersProvider);
+    // Raw search text (used to show/hide the Clear 'X' button).
     final query = ref.watch(customersSearchProvider);
     final textTheme = Theme.of(context).textTheme;
 
+    // Local helper reused by both the search 'X' icon and empty-state button.
     void clearSearch() {
       _searchCtrl.clear();
+      // Reset the Riverpod search state so all customers appear again.
       ref.read(customersSearchProvider.notifier).state = '';
     }
 
+    // Shared portal chrome (sidebar navigation, page title header, mobile drawer).
     return AdminPortalShell(
       activeSection: AdminNavSection.customers,
       pageTitle: 'Customers',
@@ -87,6 +166,7 @@ class _CustomersPageState extends ConsumerState<CustomersPage> {
         IconButton(
           key: const Key('customers_refresh_button'),
           tooltip: 'Refresh customers',
+          // Disable while already loading; otherwise force a fresh API fetch.
           onPressed: allCustomersAsync.isLoading
               ? null
               : () => ref
@@ -95,6 +175,7 @@ class _CustomersPageState extends ConsumerState<CustomersPage> {
           icon: const Icon(Icons.refresh_rounded),
         ),
       ],
+      // Handle the 3 async states: loading spinner, error + Retry, or loaded data.
       body: allCustomersAsync.when(
         loading: () => const Center(
           child: CircularProgressIndicator(color: BakeBridgeColors.primary),
@@ -113,6 +194,7 @@ class _CustomersPageState extends ConsumerState<CustomersPage> {
                   ),
                 ),
                 const SizedBox(height: 12),
+                // Retry button triggers loadCustomers() again.
                 OutlinedButton.icon(
                   onPressed: () => ref
                       .read(customersControllerProvider.notifier)
@@ -125,6 +207,7 @@ class _CustomersPageState extends ConsumerState<CustomersPage> {
           ),
         ),
         data: (allCustomers) {
+          // Compute summary KPIs across ALL customers (not just filtered search results).
           final totalOrders =
               allCustomers.fold<int>(0, (sum, c) => sum + c.totalOrders);
           final totalSpent =
@@ -189,6 +272,8 @@ class _CustomersPageState extends ConsumerState<CustomersPage> {
                       child: Row(
                         children: [
                           Expanded(
+                            // Live search field: every keystroke updates customersSearchProvider,
+                            // which makes filteredCustomersProvider recalculate immediately.
                             child: TextField(
                               key: const Key('customers_search_field'),
                               controller: _searchCtrl,
@@ -203,6 +288,7 @@ class _CustomersPageState extends ConsumerState<CustomersPage> {
                                   Icons.search_rounded,
                                   color: BakeBridgeColors.textMuted,
                                 ),
+                                // Only show the clear 'X' button when the user has typed something.
                                 suffixIcon: query.trim().isEmpty
                                     ? null
                                     : IconButton(
@@ -266,6 +352,7 @@ class _CustomersPageState extends ConsumerState<CustomersPage> {
                               ],
                             ),
                             const SizedBox(height: 16),
+                            // Empty search result message with a quick "Clear Search" button.
                             if (customers.isEmpty)
                               Padding(
                                 padding: const EdgeInsets.symmetric(vertical: 40),
@@ -292,8 +379,10 @@ class _CustomersPageState extends ConsumerState<CustomersPage> {
                                 ),
                               )
                             else
+                              // Responsive layout switcher based on container width.
                               LayoutBuilder(
                                 builder: (context, tableConstraints) {
+                                  // --- MOBILE LAYOUT (< 780px): stacked customer cards ---
                                   if (tableConstraints.maxWidth < 780) {
                                     return Column(
                                       children: customers
@@ -314,6 +403,7 @@ class _CustomersPageState extends ConsumerState<CustomersPage> {
                                     );
                                   }
 
+                                  // --- DESKTOP LAYOUT (>= 780px): header row + clickable rows ---
                                   return Column(
                                     children: [
                                       Container(
@@ -397,6 +487,7 @@ class _CustomersPageState extends ConsumerState<CustomersPage> {
                                           ],
                                         ),
                                       ),
+                                      // Render one clickable table row per matching customer.
                                       ...customers.map(
                                         (c) => InkWell(
                                           key: Key('customer_row_${c.customerKey}'),
@@ -600,6 +691,12 @@ class _CustomersPageState extends ConsumerState<CustomersPage> {
   }
 }
 
+// ----------------------------------------------------------------------------
+// WHAT: Small KPI summary card used in the strip at the top of CustomersPage.
+// WHY:  Reuses one consistent design for Total Customers, Orders, Spent, and Pins.
+// INPUTS/STATE: `label`, `value`, `icon`, `accent` (icon color), `softBg` (box tint).
+// HOW:  Lays out a tinted icon badge beside the bold value and descriptive label.
+// ----------------------------------------------------------------------------
 class _CustomerStatCard extends StatelessWidget {
   const _CustomerStatCard({
     required this.label,
@@ -667,6 +764,13 @@ class _CustomerStatCard extends StatelessWidget {
   }
 }
 
+// ----------------------------------------------------------------------------
+// WHAT: Compact card representing one customer on narrow mobile screens (< 780px).
+// WHY:  A 6-column desktop table would be unreadable on a phone screen.
+// INPUTS/STATE: `customer` (CustomerRecord) and `onTap` callback.
+// HOW:  Shows circular initials, name, phone, total spend, order count, last
+//       order date, and a full-width "View Order History" button.
+// ----------------------------------------------------------------------------
 class _MobileCustomerCard extends StatelessWidget {
   const _MobileCustomerCard({
     required this.customer,
@@ -775,6 +879,20 @@ class _MobileCustomerCard extends StatelessWidget {
   }
 }
 
+// ----------------------------------------------------------------------------
+// WHAT: Slide-up modal sheet showing a customer's saved map pins & past orders.
+// WHY:  Uses `ConsumerWidget` so it can look up full order details (like status
+//       badges & cake summaries) from Riverpod's `ordersControllerProvider` if
+//       those orders are already loaded in memory.
+// INPUTS/STATE:
+//   - `customer`: the selected CustomerRecord.
+//   - `onOpenOrder`: closes sheet and navigates to `/orders/<orderNumber>`.
+//   - `onOpenMaps`: opens a saved delivery Google Maps pin externally.
+// HOW:  Builds a quick case-insensitive `orderLookup` map combining orders from
+//       the customer record AND the global orders provider. Renders saved map
+//       pins first, then lists every linked order (compact row if details aren't
+//       loaded yet, or full card with badges if details are found).
+// ----------------------------------------------------------------------------
 class _CustomerDetailSheet extends ConsumerWidget {
   const _CustomerDetailSheet({
     required this.customer,
@@ -789,13 +907,18 @@ class _CustomerDetailSheet extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final textTheme = Theme.of(context).textTheme;
+    // Grab already-loaded orders from the Orders provider (empty list if not loaded yet).
     final loadedOrders = ref.watch(ordersControllerProvider).valueOrNull ?? const [];
+    // Build a fast lookup dictionary: "BB-1048" -> full OrderRecord object.
+    // Later entries (loadedOrders) overwrite earlier ones so the freshest data wins.
     final orderLookup = <String, OrderRecord>{
       for (final o in customer.orders) o.orderNumber.toUpperCase(): o,
       for (final o in loadedOrders) o.orderNumber.toUpperCase(): o,
     };
+    // Unified list of order numbers (works for both real API and sample data).
     final orderNumbers = customer.resolvedOrderNumbers;
 
+    // SafeArea prevents content from hiding behind phone notches/home bars.
     return SafeArea(
       child: ConstrainedBox(
         constraints: BoxConstraints(
@@ -808,6 +931,7 @@ class _CustomerDetailSheet extends ConsumerWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              // Drag handle bar visually hints that this sheet slides down to close.
               Center(
                 child: Container(
                   width: 40,
@@ -887,6 +1011,7 @@ class _CustomerDetailSheet extends ConsumerWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      // Only show the Saved Delivery Locations section if pins exist.
                       if (customer.savedLocations.isNotEmpty) ...[
                         Text(
                           'Saved Delivery Locations',
@@ -895,6 +1020,7 @@ class _CustomerDetailSheet extends ConsumerWidget {
                           ),
                         ),
                         const SizedBox(height: 10),
+                        // List each saved WhatsApp location with an "Open Map" button.
                         ...customer.savedLocations.map(
                           (loc) => Container(
                             margin: const EdgeInsets.only(bottom: 8),
@@ -948,6 +1074,7 @@ class _CustomerDetailSheet extends ConsumerWidget {
                         ),
                       ),
                       const SizedBox(height: 10),
+                      // Empty state if no orders are linked yet.
                       if (orderNumbers.isEmpty)
                         Text(
                           'No orders linked to this customer yet.',
@@ -956,8 +1083,10 @@ class _CustomerDetailSheet extends ConsumerWidget {
                           ),
                         )
                       else
+                        // Render each linked order number; enrich it if full details are cached.
                         ...orderNumbers.map((orderNumber) {
                           final order = orderLookup[orderNumber.toUpperCase()];
+                          // Fallback card when only the order number string is available.
                           if (order == null) {
                             return Container(
                               margin: const EdgeInsets.only(bottom: 10),
@@ -989,6 +1118,7 @@ class _CustomerDetailSheet extends ConsumerWidget {
                               ),
                             );
                           }
+                          // Rich card when the full OrderRecord was found in orderLookup.
                           return Container(
                             margin: const EdgeInsets.only(bottom: 10),
                             padding: const EdgeInsets.all(14),
@@ -1069,6 +1199,13 @@ class _CustomerDetailSheet extends ConsumerWidget {
   }
 }
 
+// ----------------------------------------------------------------------------
+// WHAT: Small rounded pill box showing one label + value pair inside the sheet.
+// WHY:  Cleanly displays Past Orders, Total Spent, and Last Active side-by-side.
+// INPUTS/STATE: `label` and `value` strings.
+// HOW:  Draws a subtle bordered container containing a small muted label above
+//       its bold value.
+// ----------------------------------------------------------------------------
 class _DetailPill extends StatelessWidget {
   const _DetailPill({required this.label, required this.value});
 

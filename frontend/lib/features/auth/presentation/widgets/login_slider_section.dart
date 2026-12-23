@@ -1,9 +1,17 @@
+// FILE OVERVIEW:
+// Decorative auto-playing cake image carousel shown on the left side of the `/login` page
+// on desktop and tablet screens. Smoothly crossfades between 4 slides, pauses on hover or
+// manual click, and displays warm gradient fallbacks if an image fails to load.
+// Connects to: `login_page.dart` and `app_theme.dart`.
+
 import 'dart:async';
 
 import 'package:flutter/material.dart';
 
 import 'package:bakebridge_admin/core/theme/app_theme.dart';
 
+// WHAT: Immutable data model describing one slide in the login showcase carousel.
+// INPUTS/STATE: `assetPath`, `heading`, `description`, `fallbackGradient`, and `fallbackIcon`.
 class LoginSlideData {
   const LoginSlideData({
     required this.assetPath,
@@ -20,6 +28,7 @@ class LoginSlideData {
   final IconData fallbackIcon;
 }
 
+// Default list of 4 curated BakeBridge slides displayed on the login screen.
 const List<LoginSlideData> kBakeBridgeLoginSlides = [
   LoginSlideData(
     assetPath: 'assets/images/cat-birthday.webp',
@@ -53,6 +62,9 @@ const List<LoginSlideData> kBakeBridgeLoginSlides = [
   ),
 ];
 
+// WHAT: Auto-playing image slider widget with hover pause, indicator pills, and prev/next arrows.
+// WHY: Creates a welcoming, polished bakery brand experience beside the login form.
+// INPUTS/STATE: Optional custom `slides` list and `autoplayInterval` (default 5.5 seconds).
 class LoginSliderSection extends StatefulWidget {
   const LoginSliderSection({
     super.key,
@@ -67,21 +79,31 @@ class LoginSliderSection extends StatefulWidget {
   State<LoginSliderSection> createState() => _LoginSliderSectionState();
 }
 
+// State class managing the active slide index, pause flags, and autoplay/resume timers.
 class _LoginSliderSectionState extends State<LoginSliderSection> {
+  // Position of the currently visible slide (0..slides.length - 1).
   int _currentIndex = 0;
+  // True while the user's mouse hovers over the slider.
   bool _isHovered = false;
+  // True temporarily after the user clicks a dot or arrow button.
   bool _isManualPaused = false;
+  // Repeating timer that advances slides automatically every 5.5 seconds.
   Timer? _autoplayTimer;
+  // One-shot 8-second timer that resumes autoplay after manual interaction.
   Timer? _resumeTimer;
 
+  // Derived getter: slider pauses whenever hovered OR manually paused.
   bool get _isPaused => _isHovered || _isManualPaused;
 
+  // Starts the autoplay timer when the slider first appears.
   @override
   void initState() {
     super.initState();
     _startAutoplayTimer();
   }
 
+  // WHAT: Schedules the repeating timer that moves to the next slide.
+  // HOW: Uses modulo (`% widget.slides.length`) so after the last slide it wraps back to slide 0.
   void _startAutoplayTimer() {
     _autoplayTimer?.cancel();
     _autoplayTimer = Timer.periodic(widget.autoplayInterval, (_) {
@@ -92,6 +114,8 @@ class _LoginSliderSectionState extends State<LoginSliderSection> {
     });
   }
 
+  // WHAT: Temporarily pauses autoplay for 8 seconds whenever the user clicks a dot or arrow.
+  // WHY: Prevents the slide from jumping right after the user intentionally picked one.
   void _pauseForManualInteraction() {
     _resumeTimer?.cancel();
     if (!_isManualPaused) {
@@ -107,6 +131,7 @@ class _LoginSliderSectionState extends State<LoginSliderSection> {
     });
   }
 
+  // Jumps directly to the chosen slide index (ignoring invalid out-of-range numbers).
   void _goToSlide(int index) {
     if (index < 0 || index >= widget.slides.length) return;
     _pauseForManualInteraction();
@@ -115,16 +140,19 @@ class _LoginSliderSectionState extends State<LoginSliderSection> {
     });
   }
 
+  // Advances forward by one slide (wraps from last back to first).
   void _nextSlide() {
     _goToSlide((_currentIndex + 1) % widget.slides.length);
   }
 
+  // Moves backward by one slide (adding `length` before `%` avoids negative numbers).
   void _previousSlide() {
     _goToSlide(
       (_currentIndex - 1 + widget.slides.length) % widget.slides.length,
     );
   }
 
+  // Cancels both timers when leaving the login page to avoid memory leaks.
   @override
   void dispose() {
     _autoplayTimer?.cancel();
@@ -137,6 +165,7 @@ class _LoginSliderSectionState extends State<LoginSliderSection> {
     final slide = widget.slides[_currentIndex];
     final textTheme = Theme.of(context).textTheme;
 
+    // `MouseRegion` detects cursor hover so autoplay pauses while the user looks at a slide.
     return MouseRegion(
       onEnter: (_) => setState(() => _isHovered = true),
       onExit: (_) => setState(() => _isHovered = false),
@@ -292,7 +321,7 @@ class _LoginSliderSectionState extends State<LoginSliderSection> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      // Minimal pill indicators
+                      // Minimal pill indicators (active slide stretches wider into an orange pill).
                       Row(
                         children: List.generate(widget.slides.length, (index) {
                           final isActive = index == _currentIndex;
@@ -350,6 +379,7 @@ class _LoginSliderSectionState extends State<LoginSliderSection> {
   }
 }
 
+// WHAT: Renders a slide's background photo, or a warm gradient + icon if the asset fails to load.
 class _SlideBackgroundImage extends StatelessWidget {
   const _SlideBackgroundImage({
     super.key,
@@ -396,6 +426,7 @@ class _SlideBackgroundImage extends StatelessWidget {
   }
 }
 
+// WHAT: Circular translucent arrow button used for previous/next slide controls.
 class _SliderNavButton extends StatelessWidget {
   const _SliderNavButton({
     required this.icon,

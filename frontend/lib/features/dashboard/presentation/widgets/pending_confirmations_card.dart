@@ -1,9 +1,31 @@
+// ============================================================================
+// FILE OVERVIEW: pending_confirmations_card.dart
+// What this file does: Displays the list of orders waiting for customer payment
+// or confirmation, along with a count badge, a "View All" link, and a "Details"
+// button on every order row.
+// How it fits into BakeBridge: Appears at the bottom of the Admin Dashboard so
+// the baker can jump straight into any pending order. Adapts automatically from
+// a neat single-line desktop table row (>= 760px) to stacked mobile cards.
+// ============================================================================
+
 import 'package:flutter/material.dart';
 
 import 'package:bakebridge_admin/core/theme/app_theme.dart';
 import 'package:bakebridge_admin/features/dashboard/data/dashboard_overview_repository.dart';
 import 'package:bakebridge_admin/features/dashboard/data/models/dashboard_overview.dart';
 
+// ----------------------------------------------------------------------------
+// WHAT: Full-width dashboard card listing orders awaiting confirmation/payment.
+// WHY:  Helps the admin quickly spot unpaid orders and open their details page.
+// INPUTS/STATE:
+//   - `orders`: preview list of PendingOrderItem rows to show.
+//   - `totalPendingCount`: total count shown inside the orange number badge.
+//   - `onActionTap`: fallback callback for showing a toast message.
+//   - `onViewAll`: optional callback for the "View All" button (goes to /orders).
+//   - `onOpenOrder`: optional callback with order ID (goes to /orders/:id).
+// HOW:  Draws header + badge + View All button, handles the empty state, and
+//       uses LayoutBuilder to pick wide single-line Rows vs compact Columns.
+// ----------------------------------------------------------------------------
 class PendingConfirmationsCard extends StatelessWidget {
   const PendingConfirmationsCard({
     super.key,
@@ -20,10 +42,18 @@ class PendingConfirmationsCard extends StatelessWidget {
   final VoidCallback? onViewAll;
   final ValueChanged<String>? onOpenOrder;
 
+  // --------------------------------------------------------------------------
+  // WHAT: Renders the Pending Confirmations card and responsive order rows.
+  // WHY:  Keeps the order queue readable on both desktop monitors and phones.
+  // INPUTS/STATE: `orders`, `totalPendingCount`, and navigation callbacks.
+  // HOW:  Shows a calm "All caught up" message when empty; otherwise builds one
+  //       card/row per order with a Details button wired to onOpenOrder.
+  // --------------------------------------------------------------------------
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
 
+    // Outer white rounded card container.
     return Container(
       padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
@@ -82,6 +112,7 @@ class PendingConfirmationsCard extends StatelessWidget {
                   ],
                 ),
               ),
+              // "View All" button navigates to the full Orders page (or fallback notice).
               TextButton(
                 onPressed: onViewAll ??
                     () => onActionTap('Opening Orders...'),
@@ -90,6 +121,7 @@ class PendingConfirmationsCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 16),
+          // Friendly empty state when no orders are pending.
           if (orders.isEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 12),
@@ -101,12 +133,15 @@ class PendingConfirmationsCard extends StatelessWidget {
               ),
             )
           else
+            // Measure available width to choose desktop single-line rows vs mobile cards.
             LayoutBuilder(
               builder: (context, constraints) {
+                // Wide screen (760px or more) displays all fields in one neat horizontal row.
                 final singleLine = constraints.maxWidth >= 760;
                 return Column(
                   children: List.generate(orders.length, (index) {
                     final order = orders[index];
+                    // Collect only non-empty metadata pieces for the mobile card subtitle.
                     final metaParts = [
                       if (order.scheduledSlot.trim().isNotEmpty)
                         order.scheduledSlot.trim(),
@@ -114,8 +149,10 @@ class PendingConfirmationsCard extends StatelessWidget {
                       if (order.receivedAgo.trim().isNotEmpty)
                         order.receivedAgo.trim(),
                     ];
+                    // Shared "Details" button reused in both desktop and mobile layouts.
                     final detailsBtn = OutlinedButton(
                       onPressed: () {
+                        // Prefer navigating directly to /orders/<id> if provided.
                         if (onOpenOrder != null) {
                           onOpenOrder!(order.id);
                         } else {
@@ -145,7 +182,9 @@ class PendingConfirmationsCard extends StatelessWidget {
                               BorderRadius.circular(BakeBridgeTheme.radius),
                           border: Border.all(color: BakeBridgeColors.border),
                         ),
+                        // Responsive switch: horizontal Row on desktop, stacked Column on mobile.
                         child: singleLine
+                            // --- DESKTOP LAYOUT: single horizontal line ---
                             ? Row(
                                 children: [
                                   SizedBox(
@@ -220,6 +259,7 @@ class PendingConfirmationsCard extends StatelessWidget {
                                   detailsBtn,
                                 ],
                               )
+                            // --- MOBILE LAYOUT: vertically stacked card ---
                             : Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
@@ -298,6 +338,12 @@ class PendingConfirmationsCard extends StatelessWidget {
   }
 }
 
+// ----------------------------------------------------------------------------
+// WHAT: Small colored pill badge showing "Delivery" or "Pickup".
+// WHY:  Lets the baker distinguish deliveries from store pickups in a split second.
+// INPUTS/STATE: `type` — FulfillmentType enum (delivery or pickup).
+// HOW:  Uses secondary color for Delivery and green (success) color for Pickup.
+// ----------------------------------------------------------------------------
 class _FulfillmentChip extends StatelessWidget {
   const _FulfillmentChip({required this.type});
 
@@ -306,8 +352,10 @@ class _FulfillmentChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isDelivery = type == FulfillmentType.delivery;
+    // Choose soft background color based on Delivery vs Pickup.
     final bg =
         isDelivery ? BakeBridgeColors.secondarySoft : BakeBridgeColors.successSoft;
+    // Choose matching dark foreground text color for readability.
     final fg = isDelivery
         ? BakeBridgeColors.secondaryAccent
         : BakeBridgeColors.success;

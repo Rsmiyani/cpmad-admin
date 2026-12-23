@@ -1,3 +1,9 @@
+// FILE OVERVIEW:
+// The `/reset-password` screen reached when an admin clicks the reset link from their email.
+// If the recovery link is missing/expired, it shows an "Expired" screen with a button to request a new link.
+// If valid, it shows New Password + Confirm Password inputs with show/hide eye buttons and validation.
+// Connects to: `app_router.dart` (`/reset-password`) and `auth_provider.dart`.
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -6,6 +12,9 @@ import 'package:bakebridge_admin/core/theme/app_theme.dart';
 import 'package:bakebridge_admin/features/auth/presentation/providers/auth_provider.dart';
 import 'package:bakebridge_admin/features/auth/presentation/widgets/bakebridge_logo.dart';
 
+// WHAT: Page where admins set a brand-new password after clicking their email reset link.
+// WHY: Completes the password recovery flow securely before returning to `/login`.
+// INPUTS/STATE: Watches `authControllerProvider` and checks if a valid recovery session exists.
 class ResetPasswordPage extends ConsumerStatefulWidget {
   const ResetPasswordPage({super.key});
 
@@ -13,14 +22,21 @@ class ResetPasswordPage extends ConsumerStatefulWidget {
   ConsumerState<ResetPasswordPage> createState() => _ResetPasswordPageState();
 }
 
+// State class holding the form key, two password controllers, visibility toggles, and validation flag.
 class _ResetPasswordPageState extends ConsumerState<ResetPasswordPage> {
+  // Coordinates validation of both password fields together.
   final _formKey = GlobalKey<FormState>();
+  // Reads the new password input.
   final _passwordController = TextEditingController();
+  // Reads the confirmation password input.
   final _confirmController = TextEditingController();
+  // When true, dots hide the typed password characters.
   bool _obscurePassword = true;
   bool _obscureConfirm = true;
+  // Delays live error validation until after the user presses Update Password once.
   bool _hasSubmitted = false;
 
+  // Frees both text controllers when leaving the screen to avoid memory leaks.
   @override
   void dispose() {
     _passwordController.dispose();
@@ -28,6 +44,9 @@ class _ResetPasswordPageState extends ConsumerState<ResetPasswordPage> {
     super.dispose();
   }
 
+  // WHAT: Validates both password fields, calls `completePasswordReset`, and returns to `/login` on success.
+  // INPUTS/STATE: Reads `_formKey` and `_passwordController.text`.
+  // HOW: Checks `mounted` after `await` before calling `context.go('/login')` so we never navigate a dead widget.
   Future<void> _submit() async {
     setState(() {
       _hasSubmitted = true;
@@ -44,7 +63,9 @@ class _ResetPasswordPageState extends ConsumerState<ResetPasswordPage> {
 
   @override
   Widget build(BuildContext context) {
+    // `ref.watch` listens to auth state updates (busy spinner, error banner, recovery status).
     final authState = ref.watch(authControllerProvider);
+    // Verify the user actually came from a valid recovery link (either status or active Supabase session).
     final hasRecoverySession =
         authState.status == AuthStatus.passwordRecovery ||
             ref.read(authRepositoryProvider).hasCurrentSession;
@@ -65,6 +86,7 @@ class _ResetPasswordPageState extends ConsumerState<ResetPasswordPage> {
                 border: Border.all(color: BakeBridgeColors.border),
                 boxShadow: BakeBridgeTheme.softShadow,
               ),
+              // Branch 1: No valid recovery session -> show "Reset Link Expired" message.
               child: !hasRecoverySession
                   ? Column(
                       mainAxisSize: MainAxisSize.min,
@@ -101,6 +123,7 @@ class _ResetPasswordPageState extends ConsumerState<ResetPasswordPage> {
                         ),
                       ],
                     )
+                  // Branch 2: Valid recovery session -> show the New Password form.
                   : Form(
                       key: _formKey,
                       autovalidateMode: _hasSubmitted
@@ -131,6 +154,7 @@ class _ResetPasswordPageState extends ConsumerState<ResetPasswordPage> {
                           ),
                           const SizedBox(height: 24),
 
+                          // Show error banner if password update fails on the server.
                           if (authState.errorMessage != null) ...[
                             Container(
                               padding: const EdgeInsets.symmetric(
@@ -166,6 +190,7 @@ class _ResetPasswordPageState extends ConsumerState<ResetPasswordPage> {
                             ),
                           ),
                           const SizedBox(height: 8),
+                          // New Password field with eye toggle and minimum 8-character rule.
                           TextFormField(
                             key: const Key('reset_new_password_field'),
                             controller: _passwordController,
@@ -211,6 +236,7 @@ class _ResetPasswordPageState extends ConsumerState<ResetPasswordPage> {
                             ),
                           ),
                           const SizedBox(height: 8),
+                          // Confirm Password field validating it matches `_passwordController.text` exactly.
                           TextFormField(
                             key: const Key('reset_confirm_password_field'),
                             controller: _confirmController,
@@ -250,6 +276,7 @@ class _ResetPasswordPageState extends ConsumerState<ResetPasswordPage> {
                           ),
                           const SizedBox(height: 24),
 
+                          // Submit button — disabled with loading spinner while updating password.
                           ElevatedButton(
                             key: const Key('update_password_button'),
                             onPressed: authState.isBusy ? null : _submit,

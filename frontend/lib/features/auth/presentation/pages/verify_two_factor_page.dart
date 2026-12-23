@@ -1,3 +1,10 @@
+// FILE OVERVIEW:
+// The `/verify-2fa` screen where an administrator enters the 6-digit one-time code (OTP)
+// emailed to them after passing step 1 (email + password) login.
+// Includes digit-only validation, a 60-second resend cooldown timer, error/info banners,
+// and a "Back to Sign In" cancel button.
+// Connects to: `app_router.dart` (`/verify-2fa`) and `auth_provider.dart`.
+
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -8,6 +15,10 @@ import 'package:bakebridge_admin/core/theme/app_theme.dart';
 import 'package:bakebridge_admin/features/auth/presentation/providers/auth_provider.dart';
 import 'package:bakebridge_admin/features/auth/presentation/widgets/bakebridge_logo.dart';
 
+// WHAT: Second-step login page asking for the 6-digit email verification code.
+// WHY: Protects the admin portal with Two-Factor Authentication (2FA) even if a password leaks.
+// INPUTS/STATE: Reads `authControllerProvider` for `pendingChallenge.email`, `isBusy`, and banners.
+// HOW: Uses `ConsumerStatefulWidget` because it needs Riverpod (`ref`) plus local form/timer state.
 class VerifyTwoFactorPage extends ConsumerStatefulWidget {
   const VerifyTwoFactorPage({super.key});
 
@@ -15,19 +26,30 @@ class VerifyTwoFactorPage extends ConsumerStatefulWidget {
   ConsumerState<VerifyTwoFactorPage> createState() => _VerifyTwoFactorPageState();
 }
 
+// State class holding the form key, code input controller, validation flag, and resend timer.
 class _VerifyTwoFactorPageState extends ConsumerState<VerifyTwoFactorPage> {
+  // `GlobalKey<FormState>` lets us trigger validation across all fields inside the `Form` at once.
   final _formKey = GlobalKey<FormState>();
+  // Reads and controls the text typed into the 6-digit code input box.
   final _codeController = TextEditingController();
+  // Tracks whether the user clicked Submit once (so live error checking only turns on after first attempt).
   bool _hasSubmitted = false;
+  // Seconds remaining before the "Resend Code" button becomes clickable again.
   int _resendCooldown = 60;
+  // Repeating 1-second timer powering the resend countdown.
   Timer? _cooldownTimer;
 
+  // Runs once when this screen opens: immediately starts the 60s resend cooldown.
   @override
   void initState() {
     super.initState();
     _startCooldown();
   }
 
+  // WHAT: Starts (or restarts) a 60-second countdown before "Resend Code" can be tapped again.
+  // WHY: Prevents spamming Supabase with repeated OTP email requests and hitting rate limits.
+  // INPUTS/STATE: Updates `_resendCooldown` and manages `_cooldownTimer`.
+  // HOW: Cancels any old timer, resets to 60, and ticks down every second with `Timer.periodic`.
   void _startCooldown() {
     _cooldownTimer?.cancel();
     setState(() {
@@ -47,6 +69,7 @@ class _VerifyTwoFactorPageState extends ConsumerState<VerifyTwoFactorPage> {
     });
   }
 
+  // Runs when leaving this screen: cancels the timer and disposes the text controller to avoid memory leaks.
   @override
   void dispose() {
     _cooldownTimer?.cancel();
@@ -54,6 +77,10 @@ class _VerifyTwoFactorPageState extends ConsumerState<VerifyTwoFactorPage> {
     super.dispose();
   }
 
+  // WHAT: Validates the 6-digit code and submits it to `AuthController`.
+  // WHY: Checks locally that 6 digits were typed before making a network call.
+  // INPUTS/STATE: Reads `_formKey` and `_codeController.text`.
+  // HOW: Turns on live validation, checks `validate()`, closes keyboard, and calls `verifyTwoFactorCode`.
   Future<void> _submit() async {
     setState(() {
       _hasSubmitted = true;
@@ -66,6 +93,8 @@ class _VerifyTwoFactorPageState extends ConsumerState<VerifyTwoFactorPage> {
         .verifyTwoFactorCode(_codeController.text.trim());
   }
 
+  // WHAT: Requests a brand-new 6-digit code via email and restarts the 60s timer if sent.
+  // WHY: Helps admins recover if the first email took too long or expired.
   Future<void> _resend() async {
     final sent =
         await ref.read(authControllerProvider.notifier).resendTwoFactorCode();
@@ -76,9 +105,11 @@ class _VerifyTwoFactorPageState extends ConsumerState<VerifyTwoFactorPage> {
 
   @override
   Widget build(BuildContext context) {
+    // `ref.watch` listens for auth state changes (spinner, error/info messages, pending email).
     final authState = ref.watch(authControllerProvider);
     final textTheme = Theme.of(context).textTheme;
     final email = authState.pendingChallenge?.email ?? 'your email';
+    // Smaller padding on narrow phone screens so the card fits comfortably.
     final cardPadding = MediaQuery.sizeOf(context).width < 480 ? 24.0 : 36.0;
 
     return Scaffold(
@@ -96,6 +127,7 @@ class _VerifyTwoFactorPageState extends ConsumerState<VerifyTwoFactorPage> {
                 border: Border.all(color: BakeBridgeColors.border),
                 boxShadow: BakeBridgeTheme.softShadow,
               ),
+              // `Form` links together validation rules using `_formKey`.
               child: Form(
                 key: _formKey,
                 autovalidateMode: _hasSubmitted
@@ -141,6 +173,7 @@ class _VerifyTwoFactorPageState extends ConsumerState<VerifyTwoFactorPage> {
                     ),
                     const SizedBox(height: 22),
 
+                    // Optional red error banner (e.g. wrong or expired 6-digit code).
                     if (authState.errorMessage != null) ...[
                       _TwoFactorBanner(
                         message: authState.errorMessage!,
@@ -149,6 +182,7 @@ class _VerifyTwoFactorPageState extends ConsumerState<VerifyTwoFactorPage> {
                       const SizedBox(height: 16),
                     ],
 
+                    // Optional green info banner (e.g. "A new 6-digit code has been sent").
                     if (authState.infoMessage != null) ...[
                       _TwoFactorBanner(
                         message: authState.infoMessage!,
@@ -165,6 +199,7 @@ class _VerifyTwoFactorPageState extends ConsumerState<VerifyTwoFactorPage> {
                       ),
                     ),
                     const SizedBox(height: 8),
+                    // Input field restricted to digits 0-9 and maximum length 6.
                     TextFormField(
                       key: const Key('two_factor_code_field'),
                       controller: _codeController,
@@ -191,6 +226,7 @@ class _VerifyTwoFactorPageState extends ConsumerState<VerifyTwoFactorPage> {
                           color: BakeBridgeColors.textSubtle,
                         ),
                       ),
+                      // Client-side validation: must be non-empty and exactly 6 digits.
                       validator: (value) {
                         final digits = value?.trim() ?? '';
                         if (digits.isEmpty) {
@@ -204,6 +240,7 @@ class _VerifyTwoFactorPageState extends ConsumerState<VerifyTwoFactorPage> {
                     ),
                     const SizedBox(height: 24),
 
+                    // Primary submit button — shows a spinner and disables clicks while verifying.
                     ElevatedButton(
                       key: const Key('verify_2fa_button'),
                       onPressed: authState.isBusy ? null : _submit,
@@ -220,6 +257,7 @@ class _VerifyTwoFactorPageState extends ConsumerState<VerifyTwoFactorPage> {
                     ),
                     const SizedBox(height: 16),
 
+                    // Footer actions: Resend Code (disabled during countdown) and Back to Sign In.
                     Wrap(
                       alignment: WrapAlignment.spaceBetween,
                       crossAxisAlignment: WrapCrossAlignment.center,
@@ -264,6 +302,9 @@ class _VerifyTwoFactorPageState extends ConsumerState<VerifyTwoFactorPage> {
   }
 }
 
+// WHAT: Small colored message box displaying either a red error or green info notice.
+// WHY: Gives clear visual feedback right above the 6-digit code field.
+// INPUTS/STATE: `message` (text) and `isError` (`true` = red, `false` = green).
 class _TwoFactorBanner extends StatelessWidget {
   const _TwoFactorBanner({required this.message, required this.isError});
 
