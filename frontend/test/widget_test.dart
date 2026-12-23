@@ -365,7 +365,7 @@ void main() {
     expect(find.text('Top Cake Categories'), findsNothing);
     expect(find.text('Revenue This Month'), findsOneWidget);
     expect(find.text('Quick Alerts'), findsOneWidget);
-    expect(find.text('Recent Orders'), findsOneWidget);
+    expect(find.text('Recent Orders'), findsNothing);
     expect(find.text('Baker Directory'), findsNothing);
 
     // Toggle Daily -> Weekly -> Monthly chart filter

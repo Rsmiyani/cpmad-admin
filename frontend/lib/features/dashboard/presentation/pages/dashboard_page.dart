@@ -10,7 +10,6 @@ import 'package:bakebridge_admin/features/dashboard/presentation/widgets/alerts_
 import 'package:bakebridge_admin/features/dashboard/presentation/widgets/orders_over_time_chart_card.dart';
 import 'package:bakebridge_admin/features/dashboard/presentation/widgets/overview_kpi_grid.dart';
 import 'package:bakebridge_admin/features/dashboard/presentation/widgets/pending_confirmations_card.dart';
-import 'package:bakebridge_admin/features/dashboard/presentation/widgets/recent_orders_card.dart';
 
 class DashboardPage extends ConsumerWidget {
   const DashboardPage({super.key});
@@ -136,16 +135,6 @@ class DashboardPage extends ConsumerWidget {
                           orders: data.pendingOrders,
                           totalPendingCount: data.pendingConfirmationsCount,
                           onActionTap: (msg) => showAdminNotice(context, msg),
-                          onViewAll: () => context.go('/orders'),
-                          onOpenOrder: (orderId) =>
-                              context.go('/orders/$orderId'),
-                        ),
-                        const SizedBox(height: 20),
-
-                        // 4. Recent Orders Table / Mobile Cards
-                        RecentOrdersCard(
-                          orders: data.recentOrders,
-                          onOrderTap: (msg) => showAdminNotice(context, msg),
                           onViewAll: () => context.go('/orders'),
                           onOpenOrder: (orderId) =>
                               context.go('/orders/$orderId'),

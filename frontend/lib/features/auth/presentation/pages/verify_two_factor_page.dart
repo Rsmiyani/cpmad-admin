@@ -60,6 +60,7 @@ class _VerifyTwoFactorPageState extends ConsumerState<VerifyTwoFactorPage> {
     });
     if (!(_formKey.currentState?.validate() ?? false)) return;
 
+    FocusScope.of(context).unfocus();
     await ref
         .read(authControllerProvider.notifier)
         .verifyTwoFactorCode(_codeController.text.trim());

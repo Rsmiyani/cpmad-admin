@@ -41,6 +41,7 @@ class _LoginFormSectionState extends ConsumerState<LoginFormSection> {
       return;
     }
 
+    FocusScope.of(context).unfocus();
     await ref.read(authControllerProvider.notifier).signIn(
           email: _emailController.text.trim(),
           password: _passwordController.text,

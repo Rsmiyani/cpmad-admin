@@ -59,22 +59,6 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
       setFilter(const OrdersFilterState());
     }
 
-    Future<void> quickConfirm(OrderRecord order) async {
-      try {
-        await ref
-            .read(ordersControllerProvider.notifier)
-            .confirmOrder(order.orderNumber);
-        if (!context.mounted) return;
-        showAdminNotice(
-          context,
-          '${order.orderNumber} confirmed (order_confirmation).',
-        );
-      } catch (err) {
-        if (!context.mounted) return;
-        showAdminError(context, err.toString());
-      }
-    }
-
     return AdminPortalShell(
       activeSection: AdminNavSection.orders,
       pageTitle: 'Orders',
@@ -124,12 +108,6 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
               allOrders.where((o) => o.orderStatus == OrdersStatus.preparing).length;
           final readyCount =
               allOrders.where((o) => o.orderStatus == OrdersStatus.ready).length;
-          final paymentDueCount = allOrders
-              .where((o) =>
-                  o.orderStatus != OrdersStatus.cancelled &&
-                  (o.paymentStatus == OrderPaymentStatus.pending ||
-                      o.paymentStatus == OrderPaymentStatus.partial))
-              .length;
 
           return SingleChildScrollView(
             padding: const EdgeInsets.all(24),
@@ -145,7 +123,7 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
                       runSpacing: 12,
                       children: [
                         _QuickStatTile(
-                          label: 'Pending Confirmation',
+                          label: 'Awaiting Payment',
                           count: pendingCount,
                           icon: Icons.hourglass_top_rounded,
                           accent: BakeBridgeColors.primaryHover,
@@ -181,21 +159,6 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
                             filter.statusFilter == OrdersStatus.ready
                                 ? filter.copyWith(clearStatus: true)
                                 : filter.copyWith(statusFilter: OrdersStatus.ready),
-                          ),
-                        ),
-                        _QuickStatTile(
-                          label: 'Payment Pending / Partial',
-                          count: paymentDueCount,
-                          icon: Icons.currency_rupee_rounded,
-                          accent: BakeBridgeColors.error,
-                          softBg: BakeBridgeColors.errorSoft,
-                          selected: filter.paymentFilter == OrderPaymentStatus.pending,
-                          onTap: () => setFilter(
-                            filter.paymentFilter == OrderPaymentStatus.pending
-                                ? filter.copyWith(clearPayment: true)
-                                : filter.copyWith(
-                                    paymentFilter: OrderPaymentStatus.pending,
-                                  ),
                           ),
                         ),
                       ],
@@ -488,8 +451,8 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
                                 ),
                                 Text(
                                   filter.statusFilter == null
-                                      ? 'Sorted by earliest due time · Completed hidden (use Status filter to view)'
-                                      : 'Sorted by earliest due time',
+                                      ? 'Earliest due first · Active orders only'
+                                      : 'Earliest due first',
                                   style: textTheme.bodySmall?.copyWith(
                                     color: BakeBridgeColors.textMuted,
                                   ),
@@ -537,10 +500,6 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
                                                 onOpen: () => context.go(
                                                   '/orders/${order.orderNumber}',
                                                 ),
-                                                onQuickConfirm: order.orderStatus ==
-                                                        OrdersStatus.pending
-                                                    ? () => quickConfirm(order)
-                                                    : null,
                                               ),
                                             ),
                                           )
@@ -565,7 +524,7 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
                                         child: Row(
                                           children: [
                                             Expanded(
-                                              flex: 12,
+                                              flex: 13,
                                               child: Text(
                                                 'Order',
                                                 style: textTheme.labelMedium?.copyWith(
@@ -585,9 +544,9 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
                                               ),
                                             ),
                                             Expanded(
-                                              flex: 19,
+                                              flex: 25,
                                               child: Text(
-                                                'Items',
+                                                'Item',
                                                 style: textTheme.labelMedium?.copyWith(
                                                   color: BakeBridgeColors.textMuted,
                                                   fontWeight: FontWeight.w800,
@@ -595,31 +554,9 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
                                               ),
                                             ),
                                             Expanded(
-                                              flex: 15,
+                                              flex: 20,
                                               child: Text(
-                                                'Fulfilment',
-                                                style: textTheme.labelMedium?.copyWith(
-                                                  color: BakeBridgeColors.textMuted,
-                                                  fontWeight: FontWeight.w800,
-                                                ),
-                                              ),
-                                            ),
-                                            Expanded(
-                                              flex: 9,
-                                              child: Text(
-                                                'Total',
-                                                textAlign: TextAlign.right,
-                                                style: textTheme.labelMedium?.copyWith(
-                                                  color: BakeBridgeColors.textMuted,
-                                                  fontWeight: FontWeight.w800,
-                                                ),
-                                              ),
-                                            ),
-                                            const SizedBox(width: 12),
-                                            Expanded(
-                                              flex: 9,
-                                              child: Text(
-                                                'Payment',
+                                                'Due',
                                                 style: textTheme.labelMedium?.copyWith(
                                                   color: BakeBridgeColors.textMuted,
                                                   fontWeight: FontWeight.w800,
@@ -629,6 +566,18 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
                                             Expanded(
                                               flex: 10,
                                               child: Text(
+                                                'Total',
+                                                textAlign: TextAlign.right,
+                                                style: textTheme.labelMedium?.copyWith(
+                                                  color: BakeBridgeColors.textMuted,
+                                                  fontWeight: FontWeight.w800,
+                                                ),
+                                              ),
+                                            ),
+                                            const SizedBox(width: 16),
+                                            Expanded(
+                                              flex: 11,
+                                              child: Text(
                                                 'Status',
                                                 style: textTheme.labelMedium?.copyWith(
                                                   color: BakeBridgeColors.textMuted,
@@ -637,9 +586,9 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
                                               ),
                                             ),
                                             Expanded(
-                                              flex: 16,
+                                              flex: 8,
                                               child: Text(
-                                                'Action',
+                                                '',
                                                 textAlign: TextAlign.right,
                                                 style: textTheme.labelMedium?.copyWith(
                                                   color: BakeBridgeColors.textMuted,
@@ -658,7 +607,7 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
                                           child: Container(
                                             padding: const EdgeInsets.symmetric(
                                               horizontal: 12,
-                                              vertical: 12,
+                                              vertical: 13,
                                             ),
                                             decoration: const BoxDecoration(
                                               border: Border(
@@ -670,7 +619,7 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
                                             child: Row(
                                               children: [
                                                 Expanded(
-                                                  flex: 12,
+                                                  flex: 13,
                                                   child: Column(
                                                     crossAxisAlignment:
                                                         CrossAxisAlignment.start,
@@ -743,45 +692,29 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
                                                   flex: 16,
                                                   child: Padding(
                                                     padding: const EdgeInsets.only(
-                                                      right: 8,
+                                                      right: 12,
                                                     ),
-                                                    child: Column(
-                                                      crossAxisAlignment:
-                                                          CrossAxisAlignment.start,
-                                                      children: [
-                                                        Text(
-                                                          order.customerName,
-                                                          maxLines: 1,
-                                                          overflow: TextOverflow.ellipsis,
-                                                          style: textTheme.bodySmall
-                                                              ?.copyWith(
-                                                            fontWeight: FontWeight.w700,
-                                                            color: BakeBridgeColors.text,
-                                                          ),
-                                                        ),
-                                                        Text(
-                                                          order.customerPhone,
-                                                          maxLines: 1,
-                                                          overflow: TextOverflow.ellipsis,
-                                                          style: textTheme.labelSmall
-                                                              ?.copyWith(
-                                                            color: BakeBridgeColors
-                                                                .textMuted,
-                                                          ),
-                                                        ),
-                                                      ],
+                                                    child: Text(
+                                                      order.customerName,
+                                                      maxLines: 1,
+                                                      overflow: TextOverflow.ellipsis,
+                                                      style: textTheme.bodySmall
+                                                          ?.copyWith(
+                                                        fontWeight: FontWeight.w700,
+                                                        color: BakeBridgeColors.text,
+                                                      ),
                                                     ),
                                                   ),
                                                 ),
                                                 Expanded(
-                                                  flex: 19,
+                                                  flex: 25,
                                                   child: Padding(
                                                     padding: const EdgeInsets.only(
-                                                      right: 8,
+                                                      right: 12,
                                                     ),
                                                     child: Text(
                                                       order.itemsSummary,
-                                                      maxLines: 2,
+                                                      maxLines: 1,
                                                       overflow: TextOverflow.ellipsis,
                                                       style: textTheme.bodySmall
                                                           ?.copyWith(
@@ -791,27 +724,39 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
                                                   ),
                                                 ),
                                                 Expanded(
-                                                  flex: 15,
+                                                  flex: 20,
                                                   child: Padding(
                                                     padding: const EdgeInsets.only(
-                                                      right: 8,
+                                                      right: 12,
                                                     ),
                                                     child: Column(
                                                       crossAxisAlignment:
                                                           CrossAxisAlignment.start,
                                                       children: [
-                                                        OrderFulfillmentChip(
-                                                          type: order.fulfillmentType,
-                                                        ),
-                                                        const SizedBox(height: 3),
                                                         Text(
                                                           order.scheduleLabel,
                                                           maxLines: 1,
                                                           overflow: TextOverflow.ellipsis,
+                                                          style: textTheme.bodySmall
+                                                              ?.copyWith(
+                                                            fontWeight: FontWeight.w600,
+                                                            color: BakeBridgeColors.text,
+                                                          ),
+                                                        ),
+                                                        Text(
+                                                          order.fulfillmentType.label,
+                                                          maxLines: 1,
+                                                          overflow: TextOverflow.ellipsis,
                                                           style: textTheme.labelSmall
                                                               ?.copyWith(
-                                                            color: BakeBridgeColors
-                                                                .textMuted,
+                                                            color: order.fulfillmentType ==
+                                                                    OrderFulfillmentType
+                                                                        .delivery
+                                                                ? BakeBridgeColors
+                                                                    .secondaryAccent
+                                                                : BakeBridgeColors
+                                                                    .success,
+                                                            fontWeight: FontWeight.w700,
                                                           ),
                                                         ),
                                                       ],
@@ -819,28 +764,41 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
                                                   ),
                                                 ),
                                                 Expanded(
-                                                  flex: 9,
-                                                  child: Text(
-                                                    formatInr(order.finalTotal),
-                                                    textAlign: TextAlign.right,
-                                                    style: textTheme.bodySmall?.copyWith(
-                                                      fontWeight: FontWeight.w800,
-                                                      color: BakeBridgeColors.text,
-                                                    ),
-                                                  ),
-                                                ),
-                                                const SizedBox(width: 12),
-                                                Expanded(
-                                                  flex: 9,
-                                                  child: Align(
-                                                    alignment: Alignment.centerLeft,
-                                                    child: OrderPaymentChip(
-                                                      status: order.paymentStatus,
-                                                    ),
-                                                  ),
-                                                ),
-                                                Expanded(
                                                   flex: 10,
+                                                  child: Column(
+                                                    crossAxisAlignment:
+                                                        CrossAxisAlignment.end,
+                                                    children: [
+                                                      Text(
+                                                        formatInr(order.finalTotal),
+                                                        textAlign: TextAlign.right,
+                                                        style: textTheme.bodySmall
+                                                            ?.copyWith(
+                                                          fontWeight: FontWeight.w800,
+                                                          color: BakeBridgeColors.text,
+                                                        ),
+                                                      ),
+                                                      if (order.paymentStatus !=
+                                                          OrderPaymentStatus.paid)
+                                                        Text(
+                                                          order.paymentStatus ==
+                                                                  OrderPaymentStatus
+                                                                      .refunded
+                                                              ? 'Refunded'
+                                                              : 'Unpaid',
+                                                          style: textTheme.labelSmall
+                                                              ?.copyWith(
+                                                            fontSize: 10.5,
+                                                            fontWeight: FontWeight.w700,
+                                                            color: BakeBridgeColors.error,
+                                                          ),
+                                                        ),
+                                                    ],
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 16),
+                                                Expanded(
+                                                  flex: 11,
                                                   child: Align(
                                                     alignment: Alignment.centerLeft,
                                                     child: OrderStatusChip(
@@ -849,61 +807,32 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
                                                   ),
                                                 ),
                                                 Expanded(
-                                                  flex: 16,
-                                                  child: Wrap(
-                                                    spacing: 6,
-                                                    runSpacing: 6,
-                                                    alignment: WrapAlignment.end,
-                                                    children: [
-                                                      if (order.orderStatus ==
-                                                          OrdersStatus.pending)
-                                                        ElevatedButton(
-                                                          key: Key(
-                                                            'quick_confirm_${order.orderNumber}',
-                                                          ),
-                                                          onPressed: () =>
-                                                              quickConfirm(order),
-                                                          style: ElevatedButton
-                                                              .styleFrom(
-                                                            minimumSize:
-                                                                const Size(0, 32),
-                                                            padding:
-                                                                const EdgeInsets
-                                                                    .symmetric(
-                                                              horizontal: 10,
-                                                            ),
-                                                            textStyle: const TextStyle(
-                                                              fontSize: 11.5,
-                                                              fontWeight:
-                                                                  FontWeight.w700,
-                                                            ),
-                                                          ),
-                                                          child: const Text('Confirm'),
-                                                        ),
-                                                      OutlinedButton(
-                                                        key: Key(
-                                                          'view_order_${order.orderNumber}',
-                                                        ),
-                                                        onPressed: () => context.go(
-                                                          '/orders/${order.orderNumber}',
-                                                        ),
-                                                        style: OutlinedButton.styleFrom(
-                                                          minimumSize:
-                                                              const Size(0, 32),
-                                                          padding:
-                                                              const EdgeInsets
-                                                                  .symmetric(
-                                                            horizontal: 10,
-                                                          ),
-                                                          textStyle: const TextStyle(
-                                                            fontSize: 11.5,
-                                                            fontWeight:
-                                                                FontWeight.w700,
-                                                          ),
-                                                        ),
-                                                        child: const Text('Details'),
+                                                  flex: 8,
+                                                  child: Align(
+                                                    alignment: Alignment.centerRight,
+                                                    child: OutlinedButton(
+                                                      key: Key(
+                                                        'view_order_${order.orderNumber}',
                                                       ),
-                                                    ],
+                                                      onPressed: () => context.go(
+                                                        '/orders/${order.orderNumber}',
+                                                      ),
+                                                      style: OutlinedButton.styleFrom(
+                                                        minimumSize:
+                                                            const Size(0, 32),
+                                                        padding:
+                                                            const EdgeInsets
+                                                                .symmetric(
+                                                          horizontal: 10,
+                                                        ),
+                                                        textStyle: const TextStyle(
+                                                          fontSize: 11.5,
+                                                          fontWeight:
+                                                              FontWeight.w700,
+                                                        ),
+                                                      ),
+                                                      child: const Text('Details'),
+                                                    ),
                                                   ),
                                                 ),
                                               ],
@@ -1046,13 +975,11 @@ class _MobileOrderCard extends StatelessWidget {
     required this.order,
     required this.onOpen,
     this.isUnread = false,
-    this.onQuickConfirm,
   });
 
   final OrderRecord order;
   final VoidCallback onOpen;
   final bool isUnread;
-  final VoidCallback? onQuickConfirm;
 
   @override
   Widget build(BuildContext context) {
@@ -1135,30 +1062,15 @@ class _MobileOrderCard extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: onOpen,
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size(0, 38),
-                    ),
-                    child: const Text('View Details'),
-                  ),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton(
+                onPressed: onOpen,
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 38),
                 ),
-                if (onQuickConfirm != null) ...[
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: ElevatedButton(
-                      onPressed: onQuickConfirm,
-                      style: ElevatedButton.styleFrom(
-                        minimumSize: const Size(0, 38),
-                      ),
-                      child: const Text('Confirm'),
-                    ),
-                  ),
-                ],
-              ],
+                child: const Text('View Details'),
+              ),
             ),
           ],
         ),

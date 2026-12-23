@@ -74,23 +74,33 @@ final appRouterProvider = Provider<GoRouter>((ref) {
     routes: [
       GoRoute(
         path: '/loading',
-        builder: (context, state) => const _SessionBootstrapPage(),
+        pageBuilder: (context, state) => const NoTransitionPage(
+          child: _SessionBootstrapPage(),
+        ),
       ),
       GoRoute(
         path: '/login',
-        builder: (context, state) => const LoginPage(),
+        pageBuilder: (context, state) => const NoTransitionPage(
+          child: LoginPage(),
+        ),
       ),
       GoRoute(
         path: '/verify-2fa',
-        builder: (context, state) => const VerifyTwoFactorPage(),
+        pageBuilder: (context, state) => const NoTransitionPage(
+          child: VerifyTwoFactorPage(),
+        ),
       ),
       GoRoute(
         path: '/forgot-password',
-        builder: (context, state) => const ForgotPasswordPage(),
+        pageBuilder: (context, state) => const NoTransitionPage(
+          child: ForgotPasswordPage(),
+        ),
       ),
       GoRoute(
         path: '/reset-password',
-        builder: (context, state) => const ResetPasswordPage(),
+        pageBuilder: (context, state) => const NoTransitionPage(
+          child: ResetPasswordPage(),
+        ),
       ),
       GoRoute(
         path: '/dashboard',

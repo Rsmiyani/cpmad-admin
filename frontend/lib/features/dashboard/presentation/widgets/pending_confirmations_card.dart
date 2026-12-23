@@ -74,7 +74,7 @@ class PendingConfirmationsCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      'Incoming WhatsApp orders awaiting approval (triggers order_confirmation)',
+                      'Orders awaiting customer payment (confirmed automatically once paid)',
                       style: textTheme.bodySmall?.copyWith(
                         color: BakeBridgeColors.textMuted,
                       ),
@@ -84,120 +84,214 @@ class PendingConfirmationsCard extends StatelessWidget {
               ),
               TextButton(
                 onPressed: onViewAll ??
-                    () => onActionTap('Full Orders queue will connect to Supabase next.'),
+                    () => onActionTap('Opening Orders...'),
                 child: const Text('View All'),
               ),
             ],
           ),
           const SizedBox(height: 16),
-          ...List.generate(orders.length, (index) {
-            final order = orders[index];
-            return Padding(
-              padding: EdgeInsets.only(bottom: index == orders.length - 1 ? 0 : 12),
-              child: Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: BakeBridgeColors.background,
-                  borderRadius: BorderRadius.circular(BakeBridgeTheme.radius),
-                  border: Border.all(color: BakeBridgeColors.border),
-                ),
-                child: Wrap(
-                  spacing: 14,
-                  runSpacing: 12,
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 420),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 4,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              Text(
-                                order.id,
-                                style: textTheme.labelLarge?.copyWith(
-                                  fontWeight: FontWeight.w800,
-                                  color: BakeBridgeColors.primaryHover,
-                                ),
-                              ),
-                              Text(
-                                order.customerName,
-                                style: textTheme.labelLarge?.copyWith(
-                                  fontWeight: FontWeight.w800,
-                                  color: BakeBridgeColors.text,
-                                ),
-                              ),
-                              _FulfillmentChip(type: order.fulfillmentType),
-                            ],
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            order.cakeSummary,
-                            style: textTheme.bodySmall?.copyWith(
-                              color: BakeBridgeColors.text,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            '${order.scheduledSlot} · ${order.phone} · ${order.receivedAgo}',
-                            style: textTheme.labelSmall?.copyWith(
-                              color: BakeBridgeColors.textMuted,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Text(
-                          formatInr(order.amount),
-                          style: textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w800,
-                            color: BakeBridgeColors.text,
-                          ),
-                        ),
-                        OutlinedButton(
-                          onPressed: () {
-                            if (onOpenOrder != null) {
-                              onOpenOrder!(order.id);
-                            } else {
-                              onActionTap(
-                                'Order details for ${order.id} will connect to Supabase next.',
-                              );
-                            }
-                          },
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: const Size(0, 38),
-                            padding: const EdgeInsets.symmetric(horizontal: 12),
-                          ),
-                          child: const Text('Details'),
-                        ),
-                        ElevatedButton.icon(
-                          onPressed: () => onActionTap(
-                            'Confirming ${order.id} will send WhatsApp order_confirmation once Supabase is linked.',
-                          ),
-                          icon: const Icon(Icons.check_rounded, size: 16),
-                          label: const Text('Confirm'),
-                          style: ElevatedButton.styleFrom(
-                            minimumSize: const Size(0, 38),
-                            padding: const EdgeInsets.symmetric(horizontal: 14),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
+          if (orders.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Text(
+                'All caught up — no orders waiting for confirmation.',
+                style: textTheme.bodySmall?.copyWith(
+                  color: BakeBridgeColors.textMuted,
                 ),
               ),
-            );
-          }),
+            )
+          else
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final singleLine = constraints.maxWidth >= 760;
+                return Column(
+                  children: List.generate(orders.length, (index) {
+                    final order = orders[index];
+                    final metaParts = [
+                      if (order.scheduledSlot.trim().isNotEmpty)
+                        order.scheduledSlot.trim(),
+                      if (order.phone.trim().isNotEmpty) order.phone.trim(),
+                      if (order.receivedAgo.trim().isNotEmpty)
+                        order.receivedAgo.trim(),
+                    ];
+                    final detailsBtn = OutlinedButton(
+                      onPressed: () {
+                        if (onOpenOrder != null) {
+                          onOpenOrder!(order.id);
+                        } else {
+                          onActionTap('Order details for ${order.id}');
+                        }
+                      },
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(0, 36),
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                      ),
+                      child: const Text('Details'),
+                    );
+
+                    return Padding(
+                      padding: EdgeInsets.only(
+                        bottom: index == orders.length - 1 ? 0 : 10,
+                      ),
+                      child: Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 12,
+                        ),
+                        decoration: BoxDecoration(
+                          color: BakeBridgeColors.background,
+                          borderRadius:
+                              BorderRadius.circular(BakeBridgeTheme.radius),
+                          border: Border.all(color: BakeBridgeColors.border),
+                        ),
+                        child: singleLine
+                            ? Row(
+                                children: [
+                                  SizedBox(
+                                    width: 96,
+                                    child: Text(
+                                      order.id,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: textTheme.labelLarge?.copyWith(
+                                        fontWeight: FontWeight.w800,
+                                        color: BakeBridgeColors.primaryHover,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    flex: 2,
+                                    child: Text(
+                                      order.customerName,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: textTheme.labelLarge?.copyWith(
+                                        fontWeight: FontWeight.w800,
+                                        color: BakeBridgeColors.text,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  _FulfillmentChip(type: order.fulfillmentType),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    flex: 3,
+                                    child: Text(
+                                      order.cakeSummary.isEmpty
+                                          ? 'Order items'
+                                          : order.cakeSummary,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: textTheme.bodySmall?.copyWith(
+                                        color: BakeBridgeColors.text,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    flex: 2,
+                                    child: Text(
+                                      order.scheduledSlot.isEmpty
+                                          ? 'TBD'
+                                          : order.scheduledSlot,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: textTheme.labelSmall?.copyWith(
+                                        color: BakeBridgeColors.textMuted,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  SizedBox(
+                                    width: 72,
+                                    child: Text(
+                                      formatInr(order.amount),
+                                      textAlign: TextAlign.right,
+                                      style: textTheme.titleSmall?.copyWith(
+                                        fontWeight: FontWeight.w800,
+                                        color: BakeBridgeColors.text,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  detailsBtn,
+                                ],
+                              )
+                            : Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 4,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
+                                    children: [
+                                      Text(
+                                        order.id,
+                                        style: textTheme.labelLarge?.copyWith(
+                                          fontWeight: FontWeight.w800,
+                                          color: BakeBridgeColors.primaryHover,
+                                        ),
+                                      ),
+                                      Text(
+                                        order.customerName,
+                                        style: textTheme.labelLarge?.copyWith(
+                                          fontWeight: FontWeight.w800,
+                                          color: BakeBridgeColors.text,
+                                        ),
+                                      ),
+                                      _FulfillmentChip(
+                                        type: order.fulfillmentType,
+                                      ),
+                                    ],
+                                  ),
+                                  if (order.cakeSummary.trim().isNotEmpty) ...[
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      order.cakeSummary,
+                                      style: textTheme.bodySmall?.copyWith(
+                                        color: BakeBridgeColors.text,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ],
+                                  if (metaParts.isNotEmpty) ...[
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      metaParts.join(' · '),
+                                      style: textTheme.labelSmall?.copyWith(
+                                        color: BakeBridgeColors.textMuted,
+                                      ),
+                                    ),
+                                  ],
+                                  const SizedBox(height: 10),
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 8,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
+                                    children: [
+                                      Text(
+                                        formatInr(order.amount),
+                                        style: textTheme.titleSmall?.copyWith(
+                                          fontWeight: FontWeight.w800,
+                                          color: BakeBridgeColors.text,
+                                        ),
+                                      ),
+                                      detailsBtn,
+                                    ],
+                                  ),
+                                ],
+                              ),
+                      ),
+                    );
+                  }),
+                );
+              },
+            ),
         ],
       ),
     );

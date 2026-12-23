@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:bakebridge_admin/core/theme/app_theme.dart';
 import 'package:bakebridge_admin/features/dashboard/data/models/dashboard_overview.dart';
 
-class AlertsAndScheduleCard extends StatelessWidget {
+class AlertsAndScheduleCard extends StatefulWidget {
   const AlertsAndScheduleCard({
     super.key,
     required this.alerts,
@@ -14,8 +14,23 @@ class AlertsAndScheduleCard extends StatelessWidget {
   final List<UpcomingScheduleSummary> schedule;
 
   @override
+  State<AlertsAndScheduleCard> createState() => _AlertsAndScheduleCardState();
+}
+
+class _AlertsAndScheduleCardState extends State<AlertsAndScheduleCard> {
+  final ScrollController _scrollController = ScrollController();
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final alerts = widget.alerts;
+    final schedule = widget.schedule;
 
     return Container(
       padding: const EdgeInsets.all(24),
@@ -43,65 +58,83 @@ class AlertsAndScheduleCard extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 14),
-          ...alerts.map(
-            (alert) => Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: _AlertTile(alert: alert),
-            ),
-          ),
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 12),
-            child: Divider(height: 1),
-          ),
-          Text(
-            '2-Day Fulfillment Snapshot',
-            style: textTheme.titleSmall?.copyWith(
-              fontWeight: FontWeight.w800,
-              color: BakeBridgeColors.text,
-            ),
-          ),
-          const SizedBox(height: 12),
-          ...schedule.map(
-            (day) => Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: BakeBridgeColors.background,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: BakeBridgeColors.border),
-                ),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 265),
+            child: Scrollbar(
+              controller: _scrollController,
+              thumbVisibility: true,
+              radius: const Radius.circular(999),
+              child: SingleChildScrollView(
+                key: const Key('alerts_schedule_scroll_view'),
+                controller: _scrollController,
+                padding: const EdgeInsets.only(right: 10),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Wrap(
-                      alignment: WrapAlignment.spaceBetween,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: 8,
-                      runSpacing: 4,
-                      children: [
-                        Text(
-                          day.dayLabel,
-                          style: textTheme.labelLarge?.copyWith(
-                            fontWeight: FontWeight.w800,
-                            color: BakeBridgeColors.text,
-                          ),
-                        ),
-                        Text(
-                          '${day.pickups} Pickups · ${day.deliveries} Deliveries',
-                          style: textTheme.labelSmall?.copyWith(
-                            color: BakeBridgeColors.primaryHover,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                      ],
+                    ...alerts.map(
+                      (alert) => Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: _AlertTile(alert: alert),
+                      ),
                     ),
-                    const SizedBox(height: 4),
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 10),
+                      child: Divider(height: 1),
+                    ),
                     Text(
-                      day.nextSlot,
-                      style: textTheme.bodySmall?.copyWith(
-                        color: BakeBridgeColors.textMuted,
+                      '2-Day Fulfillment Snapshot',
+                      style: textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w800,
+                        color: BakeBridgeColors.text,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    ...schedule.map(
+                      (day) => Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: BakeBridgeColors.background,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: BakeBridgeColors.border),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Wrap(
+                                alignment: WrapAlignment.spaceBetween,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                spacing: 8,
+                                runSpacing: 4,
+                                children: [
+                                  Text(
+                                    day.dayLabel,
+                                    style: textTheme.labelLarge?.copyWith(
+                                      fontWeight: FontWeight.w800,
+                                      color: BakeBridgeColors.text,
+                                    ),
+                                  ),
+                                  Text(
+                                    '${day.pickups} Pickups · ${day.deliveries} Deliveries',
+                                    style: textTheme.labelSmall?.copyWith(
+                                      color: BakeBridgeColors.primaryHover,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                day.nextSlot,
+                                style: textTheme.bodySmall?.copyWith(
+                                  color: BakeBridgeColors.textMuted,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
                     ),
                   ],

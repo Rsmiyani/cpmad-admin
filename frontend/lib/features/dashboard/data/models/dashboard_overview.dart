@@ -146,15 +146,21 @@ class PendingOrderItem {
   final String receivedAgo;
 
   factory PendingOrderItem.fromJson(Map<String, dynamic> json) {
+    final orderRef = json['order_number'] ?? json['id'];
+    final rawReceived = json['received_ago'];
+    final receivedLabel = (rawReceived != null && rawReceived.toString().trim().isNotEmpty)
+        ? rawReceived.toString().trim()
+        : formatIsoRelative(json['created_at'], fallback: '');
     return PendingOrderItem(
-      id: (json['id'] ?? '').toString(),
+      id: (orderRef ?? '').toString(),
       customerName: (json['customer_name'] ?? 'Customer').toString(),
-      phone: (json['phone'] ?? '').toString(),
-      cakeSummary: (json['cake_summary'] ?? '').toString(),
+      phone: (json['phone'] ?? json['customer_phone'] ?? '').toString(),
+      cakeSummary: (json['cake_summary'] ?? json['items_summary'] ?? '').toString(),
       fulfillmentType: FulfillmentType.fromApi(json['fulfilment_type']),
-      scheduledSlot: (json['scheduled_slot'] ?? '').toString(),
-      amount: parseJsonDouble(json['amount']),
-      receivedAgo: (json['received_ago'] ?? '').toString(),
+      scheduledSlot:
+          (json['scheduled_slot'] ?? json['requested_datetime'] ?? '').toString(),
+      amount: parseJsonDouble(json['amount'] ?? json['final_total']),
+      receivedAgo: receivedLabel,
     );
   }
 }
